@@ -114,6 +114,22 @@ export class VaultClient {
 
   getMeta(): Promise<CloudMeta> { return this.json("/api/vault"); }
 
+  /** Signed-in account's email (Better Auth session). */
+  async sessionEmail(): Promise<string | null> {
+    const r = await this.req("/api/auth/get-session");
+    if (!r.ok) return null;
+    const j = (await r.json().catch(() => null)) as { user?: { email?: string } } | null;
+    return j?.user?.email ?? null;
+  }
+
+  /** Device link (no session needed): ask a browser that holds the vault to approve this CLI. */
+  createCliLink(pub: string, label: string, pollHash: string): Promise<{ id: string; expiresAt: number }> {
+    return this.json("/api/devices/link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "cli", pub, label, pollHash }) });
+  }
+  pollCliLink(id: string, poll: string): Promise<{ status: "pending" | "approved" | "denied" | "expired"; approverPub?: string; ciphertext?: string; sessionCookie?: string }> {
+    return this.json(`/api/devices/link/${encodeURIComponent(id)}?poll=${encodeURIComponent(poll)}`);
+  }
+
   async getVersion(): Promise<number> { return (await this.json<{ version: number }>("/api/vault/version")).version; }
 
   async download(version: number): Promise<Uint8Array> {

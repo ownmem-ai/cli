@@ -7,6 +7,7 @@ import fs from "node:fs";
 import { deriveFromPassphrase, deriveVaultProof, unwrapDek, toB64, fromB64, dekKey, WrongKeyError } from "./core/crypto.js";
 import { AuthError, HttpError, VaultClient } from "./api.js";
 import { saveSecrets, loadSecrets, type Secrets } from "./secrets.js";
+import { linkCode, newLinkKeyPair, openDekFromApprover } from "./core/device-link.js";
 import { loadState, saveState, shortHost, UserError, type State } from "./state.js";
 import { deviceFolder } from "./core/layout.js";
 import { randomBytes, toHex } from "./core/crypto.js";
@@ -64,6 +65,54 @@ export async function loginWithPassphrase(p: { server: string; email: string; pa
   return { state, secrets };
 }
 
+/**
+ * Passphrase-free login (phase 5): the CLI makes an ECDH key pair, a browser where the vault is open approves it
+ * (the user types the 6-digit code shown here), and the server relays the sealed DEK plus a new session cookie.
+ * The server never sees the DEK. `onPrompt` shows the URL/code (and opens the browser).
+ */
+export async function loginWithDeviceLink(p: { server: string; root: string; label: string; onPrompt: (x: { url: string; code: string; expiresAt: number }) => void; pollMs?: number }): Promise<{ state: State; secrets: Secrets; email: string }> {
+  const client = new VaultClient(p.server);
+  const keys = await newLinkKeyPair();
+  const poll = toB64(randomBytes(32)).replace(/[+/=]/g, "");
+  const pollHash = toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(poll))));
+  const { id, expiresAt } = await client.createCliLink(keys.publicKeyB64, p.label, pollHash);
+  p.onPrompt({ url: `${client.origin}/chat/approve?r=${encodeURIComponent(id)}`, code: await linkCode(keys.publicKeyB64), expiresAt });
+  let r: Awaited<ReturnType<VaultClient["pollCliLink"]>>;
+  for (;;) {
+    await new Promise((res) => setTimeout(res, p.pollMs ?? 2000));
+    r = await client.pollCliLink(id, poll);
+    if (r.status === "approved") break;
+    if (r.status === "denied") throw new UserError("The request was denied in the browser.");
+    if (r.status === "expired" || Date.now() > expiresAt + 5000) throw new UserError("The request expired. Run ownmem login again.");
+  }
+  const cookie = r.sessionCookie ?? "";
+  const i = cookie.indexOf("=");
+  if (i <= 0) throw new UserError("Approval returned no session. Run ownmem login again.");
+  client.cookies = { [cookie.slice(0, i)]: cookie.slice(i + 1) };
+  const dek = await openDekFromApprover(keys, r.approverPub!, r.ciphertext!, id);
+  const email = (await client.sessionEmail())?.toLowerCase();
+  if (!email) throw new UserError("Signed in, but the session couldn't be read. Run ownmem login again.");
+  const cloud = await client.getMeta();
+  // Check the key belongs to this vault: an empty vault confirms the vault proof; otherwise sync decrypts the blob.
+  if (cloud.version === 0) await client.registerProof(await deriveVaultProof(dek));
+  const prev = loadState();
+  const sameAccount = prev && prev.email === email && new URL(prev.server).origin === new URL(p.server).origin;
+  const host = shortHost();
+  const state: State = {
+    v: 1, server: new URL(p.server).origin, email, root: p.root,
+    kdfSalt: cloud.kdfSalt, kdfParams: cloud.kdfParams, wrappedDek: cloud.wrappedDek,
+    baseVersion: 0, noBase: true, host,
+    device: sameAccount ? prev!.device : deviceFolder(`cli-${host}`, toHex(randomBytes(4))),
+    agents: sameAccount ? prev!.agents : {},
+    quotaBytes: cloud.quotaBytes, sizeBytes: cloud.sizeBytes,
+  };
+  const secrets: Secrets = { dek: toB64(dek), authKey: "", cookies: client.cookies };
+  dek.fill(0);
+  await saveSecrets(state.server, email, secrets);
+  saveState(state);
+  return { state, secrets, email };
+}
+
 /** Re-derive keys from the passphrase for the stored account (after `ownmem lock`). */
 export async function unlockWithPassphrase(state: State, passphrase: string): Promise<void> {
   const keys = await deriveFromPassphrase(passphrase, state.kdfSalt, state.kdfParams);
@@ -115,6 +164,8 @@ export async function withAuth<T>(u: Unlocked, fn: () => Promise<T>): Promise<T>
     return await fn();
   } catch (e) {
     if (!(e instanceof AuthError)) throw e;
+    // Approved from a browser (no passphrase): the session can't be renewed silently.
+    if (!u.secrets.authKey) throw new UserError("Your session expired. Run: ownmem login");
     try {
       await u.client.signIn(u.state.email, u.secrets.authKey);
     } catch (e2) {

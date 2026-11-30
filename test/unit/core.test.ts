@@ -34,6 +34,15 @@ describe("crypto + pack (web-client format)", () => {
     expect(await deriveVaultProof(new Uint8Array(32).fill(7))).toBe("cee48f5af3ee194c1d44d5fc02bc02f609846150ef993a1853387a322ffc9762");
   });
 
+  it("device-link code + seal/open match the web client (fixed vector)", async () => {
+    const dl = await import("../../src/core/device-link");
+    expect(await dl.linkCode("BD" + "A".repeat(85) + "=")).toBe("427966");
+    const kp = await dl.newLinkKeyPair();
+    const dek = new Uint8Array(32).fill(9);
+    const s = await dl.sealDekForDevice(kp.publicKeyB64, dek, "req-aaaaaaaaaaaaaaaa");
+    expect([...(await dl.openDekFromApprover(kp, s.approverPub, s.ciphertext, "req-aaaaaaaaaaaaaaaa"))]).toEqual([...dek]);
+  });
+
   it("blob is OMV1, padded to 64 KiB, and decrypts to the packed snapshot", async () => {
     const key = await dekKey(generateDek());
     const snap = { files: { "/memories/shared/resident.md": { content: "# hi\n中文", mtime: 5 }, "/chats/a.json": { content: "{}", mtime: 6 } }, tombstones: { "/memories/x.md": 7 } };

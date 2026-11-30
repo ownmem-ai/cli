@@ -7,11 +7,18 @@ your other machines and to the ownmem web app. No git, no server that can read y
 
 ```bash
 npm install -g https://github.com/ownmem-ai/cli/archive/refs/heads/main.tar.gz   # Node ≥ 20
-ownmem login                            # email + vault passphrase (keys are derived locally)
+ownmem login                            # approve this computer in your browser (type the 6-digit code)
+#   or: ownmem login --passphrase         # email + vault passphrase (keys derived locally)
 ownmem install claude                   # and/or: ownmem install codex
 ```
 
 Full guide: https://ownmem.ai/docs/nest-mode
+
+**Browser approval (no passphrase needed):** `ownmem login` creates an ECDH P-256 key pair and prints a link + QR and
+a 6-digit code. Open the link where ownmem is open and unlocked, type the code, approve. The browser seals the
+vault key for this machine's public key (ECDH → HKDF → AES-256-GCM); the server only relays ciphertext and hands
+the CLI a session once. Only approve requests you started yourself. Without a passphrase the session can't be
+renewed silently: when it expires (30 days unused), run `ownmem login` again.
 
 ## How it works
 

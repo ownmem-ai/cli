@@ -118,6 +118,21 @@ export class VaultClient {
             throw new HttpError(500, "Sign-in returned no session cookie.");
     }
     getMeta() { return this.json("/api/vault"); }
+    /** Signed-in account's email (Better Auth session). */
+    async sessionEmail() {
+        const r = await this.req("/api/auth/get-session");
+        if (!r.ok)
+            return null;
+        const j = (await r.json().catch(() => null));
+        return j?.user?.email ?? null;
+    }
+    /** Device link (no session needed): ask a browser that holds the vault to approve this CLI. */
+    createCliLink(pub, label, pollHash) {
+        return this.json("/api/devices/link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "cli", pub, label, pollHash }) });
+    }
+    pollCliLink(id, poll) {
+        return this.json(`/api/devices/link/${encodeURIComponent(id)}?poll=${encodeURIComponent(poll)}`);
+    }
     async getVersion() { return (await this.json("/api/vault/version")).version; }
     async download(version) {
         const r = await this.req(`/api/vault/blob?version=${version}`);
