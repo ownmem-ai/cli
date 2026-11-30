@@ -53,7 +53,7 @@ async function signup(page) {
   await page.getByTestId("email").fill(EMAIL);
   await page.getByTestId("pass1").fill(PASS);
   await page.getByTestId("pass2").fill(PASS);
-  await page.getByTestId("consent").check();
+  if (await page.getByTestId("consent").count()) await page.getByTestId("consent").check(); // older sign-up form
   await page.getByTestId("create-next").click();
   const words = await page.getByTestId("recovery-phrase").locator("li").allTextContents();
   const checks = page.locator("[data-testid^=phrase-check-]");

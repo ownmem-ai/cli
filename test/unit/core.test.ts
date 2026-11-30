@@ -29,6 +29,11 @@ describe("crypto + pack (web-client format)", () => {
     expect(await unwrapDek(b.kek, await wrapDek(a.kek, dek))).toEqual(dek);
   });
 
+  it("vault proof matches the web client (fixed vector, HKDF 'ownmem/vault-proof/v1')", async () => {
+    const { deriveVaultProof } = await import("../../src/core/crypto");
+    expect(await deriveVaultProof(new Uint8Array(32).fill(7))).toBe("cee48f5af3ee194c1d44d5fc02bc02f609846150ef993a1853387a322ffc9762");
+  });
+
   it("blob is OMV1, padded to 64 KiB, and decrypts to the packed snapshot", async () => {
     const key = await dekKey(generateDek());
     const snap = { files: { "/memories/shared/resident.md": { content: "# hi\n中文", mtime: 5 }, "/chats/a.json": { content: "{}", mtime: 6 } }, tombstones: { "/memories/x.md": 7 } };

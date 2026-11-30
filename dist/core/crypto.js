@@ -70,6 +70,15 @@ export async function deriveFromPassphrase(passphrase, saltB64, params = DEFAULT
     master.fill(0);
     return { kek, authKey };
 }
+// ---------- vault proof ----------
+/**
+ * Proof of holding the DEK, for sensitive server calls (account deletion, MCP consent/token, key-slot and
+ * blob writes). One-way (HKDF) so it can't decrypt anything; the server stores only SHA-256 of it.
+ * Every device that can unlock the vault derives the same value.
+ */
+export async function deriveVaultProof(dek) {
+    return toHex(await hkdfBits(dek, "ownmem/vault-proof/v1"));
+}
 // ---------- DEK ----------
 export function generateDek() {
     return randomBytes(32);

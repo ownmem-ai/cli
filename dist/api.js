@@ -21,9 +21,11 @@ export class QuotaError extends Error {
 }
 export class HttpError extends Error {
     status;
-    constructor(status, msg) {
+    code;
+    constructor(status, msg, code) {
         super(msg);
         this.status = status;
+        this.code = code;
         this.name = "HttpError";
     }
 }
@@ -125,10 +127,30 @@ export class VaultClient {
             throw new HttpError(r.status, (await VaultClient.err(r)).message);
         return new Uint8Array(await r.arrayBuffer());
     }
-    async upload(blob, baseVersion) {
+    /**
+     * Register (first time: with the passphrase-derived authKey) or confirm the vault proof. Servers from before
+     * the vault proof answer 404; that's fine (nothing to register).
+     */
+    async registerProof(proof, authKey) {
+        const r = await this.req("/api/vault/proof", {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: this.origin },
+            body: JSON.stringify({ proof, ...(authKey ? { authKey } : {}) }),
+        });
+        if (r.status === 404)
+            return;
+        if (r.status === 401)
+            throw new AuthError((await VaultClient.err(r)).message);
+        if (!r.ok) {
+            const e = await VaultClient.err(r);
+            throw new HttpError(r.status, e.message, e.code);
+        }
+    }
+    /** `proof` = vault proof; the server refuses to overwrite the vault without it. */
+    async upload(blob, baseVersion, proof) {
         const r = await this.req("/api/vault/blob", {
             method: "PUT",
-            headers: { "content-type": "application/octet-stream", "x-base-version": String(baseVersion), origin: this.origin },
+            headers: { "content-type": "application/octet-stream", "x-base-version": String(baseVersion), origin: this.origin, ...(proof ? { "x-vault-proof": proof } : {}) },
             body: blob,
         });
         if (r.status === 409)
@@ -139,8 +161,10 @@ export class VaultClient {
         }
         if (r.status === 401)
             throw new AuthError((await VaultClient.err(r)).message);
-        if (!r.ok)
-            throw new HttpError(r.status, (await VaultClient.err(r)).message);
+        if (!r.ok) {
+            const e = await VaultClient.err(r);
+            throw new HttpError(r.status, e.message, e.code);
+        }
         return r.json();
     }
 }

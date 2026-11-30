@@ -15,7 +15,7 @@ import type { Snapshot } from "./core/vfs.js";
 import { ConflictError, QuotaError } from "./api.js";
 import { localSnapshot, scanDisk, writeSnapshot, type WriteReport } from "./localfs.js";
 import { loadBase, saveBase, saveState, withLock, UserError, requireState } from "./state.js";
-import { openSession, withAuth, persistCookies, type Unlocked } from "./session.js";
+import { openSession, withAuth, persistCookies, uploadWithProof, type Unlocked } from "./session.js";
 
 export type SyncMode = "sync" | "pull" | "push";
 
@@ -104,7 +104,7 @@ async function syncLocked(u: Unlocked, mode: SyncMode, now: () => number): Promi
     if (st.quotaBytes && blob.length > Math.max(st.quotaBytes, st.sizeBytes ?? 0))
       throw new UserError(`Encrypted vault would be ${blob.length} bytes, over your storage (${st.quotaBytes} bytes). Delete some memories or add storage in the web app.`);
     try {
-      const up = await withAuth(u, () => u.client.upload(blob, st.baseVersion));
+      const up = await uploadWithProof(u, (proof) => u.client.upload(blob, st.baseVersion, proof));
       const before = snapshotHashes(base);
       for (const [p, h] of Object.entries(snapshotHashes(working))) if (before[p] !== h) res.uploaded.push(p);
       base = working;

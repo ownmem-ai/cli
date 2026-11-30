@@ -5,7 +5,8 @@
  *   GET  /chat/api/vault                wrapped DEK, KDF params, version, size, quota
  *   GET  /chat/api/vault/version        cheap version check
  *   GET  /chat/api/vault/blob?version=  encrypted blob
- *   PUT  /chat/api/vault/blob           encrypted blob, X-Base-Version (409 when the cloud moved)
+ *   PUT  /chat/api/vault/blob           encrypted blob, X-Base-Version (409 when the cloud moved), X-Vault-Proof
+ *   POST /chat/api/vault/proof          register/confirm the vault proof (HKDF of the DEK; server keeps its hash)
  * Only ciphertext, the authKey and metadata ever cross this boundary.
  */
 import type { KdfParams } from "./core/crypto.js";
@@ -20,7 +21,7 @@ export class QuotaError extends Error {
   constructor(public sizeBytes: number, public quotaBytes: number, msg: string) { super(msg); this.name = "QuotaError"; }
 }
 export class HttpError extends Error {
-  constructor(public status: number, msg: string) { super(msg); this.name = "HttpError"; }
+  constructor(public status: number, msg: string, public code?: string) { super(msg); this.name = "HttpError"; }
 }
 
 export type CloudMeta = {
@@ -122,10 +123,26 @@ export class VaultClient {
     return new Uint8Array(await r.arrayBuffer());
   }
 
-  async upload(blob: Uint8Array, baseVersion: number): Promise<UploadResult> {
+  /**
+   * Register (first time: with the passphrase-derived authKey) or confirm the vault proof. Servers from before
+   * the vault proof answer 404; that's fine (nothing to register).
+   */
+  async registerProof(proof: string, authKey?: string): Promise<void> {
+    const r = await this.req("/api/vault/proof", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: this.origin },
+      body: JSON.stringify({ proof, ...(authKey ? { authKey } : {}) }),
+    });
+    if (r.status === 404) return;
+    if (r.status === 401) throw new AuthError((await VaultClient.err(r)).message);
+    if (!r.ok) { const e = await VaultClient.err(r); throw new HttpError(r.status, e.message, e.code); }
+  }
+
+  /** `proof` = vault proof; the server refuses to overwrite the vault without it. */
+  async upload(blob: Uint8Array, baseVersion: number, proof?: string): Promise<UploadResult> {
     const r = await this.req("/api/vault/blob", {
       method: "PUT",
-      headers: { "content-type": "application/octet-stream", "x-base-version": String(baseVersion), origin: this.origin },
+      headers: { "content-type": "application/octet-stream", "x-base-version": String(baseVersion), origin: this.origin, ...(proof ? { "x-vault-proof": proof } : {}) },
       body: blob as BodyInit,
     });
     if (r.status === 409) throw new ConflictError(Number((await VaultClient.err(r)).cloudVersion ?? -1));
@@ -134,7 +151,7 @@ export class VaultClient {
       throw new QuotaError(Number(e.sizeBytes ?? blob.length), Number(e.quotaBytes ?? 0), e.message);
     }
     if (r.status === 401) throw new AuthError((await VaultClient.err(r)).message);
-    if (!r.ok) throw new HttpError(r.status, (await VaultClient.err(r)).message);
+    if (!r.ok) { const e = await VaultClient.err(r); throw new HttpError(r.status, e.message, e.code); }
     return r.json() as Promise<UploadResult>;
   }
 }

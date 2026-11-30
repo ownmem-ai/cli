@@ -4,12 +4,16 @@
  * sign in with authKey; GET /api/vault → unwrap DEK with KEK.
  */
 import fs from "node:fs";
-import { deriveFromPassphrase, unwrapDek, toB64, fromB64, dekKey, WrongKeyError } from "./core/crypto.js";
-import { AuthError, VaultClient } from "./api.js";
+import { deriveFromPassphrase, deriveVaultProof, unwrapDek, toB64, fromB64, dekKey, WrongKeyError } from "./core/crypto.js";
+import { AuthError, HttpError, VaultClient } from "./api.js";
 import { saveSecrets, loadSecrets } from "./secrets.js";
 import { loadState, saveState, shortHost, UserError } from "./state.js";
 import { deviceFolder } from "./core/layout.js";
 import { randomBytes, toHex } from "./core/crypto.js";
+/** Register the vault proof after a passphrase login (lazy migration for vaults created before it existed). */
+async function registerProof(client, dek, authKey) {
+    await client.registerProof(await deriveVaultProof(dek), authKey).catch(() => { }); // best effort; sync retries
+}
 export async function loginWithPassphrase(p) {
     const email = p.email.trim().toLowerCase();
     const client = new VaultClient(p.server);
@@ -49,6 +53,7 @@ export async function loginWithPassphrase(p) {
         quotaBytes: cloud.quotaBytes,
         sizeBytes: cloud.sizeBytes,
     };
+    await registerProof(client, dek, keys.authKey);
     const secrets = { dek: toB64(dek), authKey: keys.authKey, cookies: client.cookies };
     dek.fill(0);
     await saveSecrets(state.server, email, secrets);
@@ -78,13 +83,28 @@ export async function unlockWithPassphrase(state, passphrase) {
     await saveSecrets(state.server, state.email, { dek: toB64(dek), authKey, cookies: client.cookies });
     dek.fill(0);
 }
+/** Upload with the vault proof; if the server doesn't know it yet, register it (needs the authKey) and retry once. */
+export async function uploadWithProof(u, fn) {
+    try {
+        return await withAuth(u, () => fn(u.proof));
+    }
+    catch (e) {
+        if (!(e instanceof HttpError) || e.status !== 403 || e.code !== "vault_proof_unregistered")
+            throw e;
+        await withAuth(u, () => u.client.registerProof(u.proof, u.secrets.authKey));
+        return withAuth(u, () => fn(u.proof));
+    }
+}
 export async function openSession(state) {
     const secrets = await loadSecrets(state.server, state.email);
     if (!secrets)
         throw new UserError("The vault key is not on this machine (locked). Run: ownmem unlock");
     const client = new VaultClient(state.server, secrets.cookies);
-    const dek = await dekKey(fromB64(secrets.dek));
-    return { state, secrets, client, dek };
+    const raw = fromB64(secrets.dek);
+    const dek = await dekKey(raw);
+    const proof = await deriveVaultProof(raw);
+    raw.fill(0);
+    return { state, secrets, client, dek, proof };
 }
 /** Run an API call; on 401 sign in again with the stored authKey (like the web client) and retry once. */
 export async function withAuth(u, fn) {
