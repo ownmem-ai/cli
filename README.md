@@ -6,7 +6,7 @@ your rules and resident memory, and everything an agent writes is encrypted on y
 your other machines and to the ownmem web app. No git, no server that can read your notes.
 
 ```bash
-npm install -g github:ownmem-ai/cli     # Node ≥ 20
+npm install -g https://github.com/ownmem-ai/cli/archive/refs/heads/main.tar.gz   # Node ≥ 20
 ownmem login                            # email + vault passphrase (keys are derived locally)
 ownmem install claude                   # and/or: ownmem install codex
 ```
@@ -65,7 +65,7 @@ https://ownmem.ai/chat once first.
 ## Develop
 
 ```bash
-npm install && npm run build && npm test   # dist/ is committed (GitHub installs need no build): rebuild before committing
+npm install && npm run build && npm test   # dist/ is committed (installs from the GitHub tarball need no build): rebuild before committing
 # end-to-end against a LOCAL ownmem-app dev server (scripted test model), never production:
 #   (in ownmem-app) OWNMEM_TEST_MOCK_MODEL=1 NEXT_DIST_DIR=.next-cli-e2e npx next dev -p 3101
 OWNMEM_APP_DIR=../ownmem-app BASE=http://localhost:3101 node test/e2e/web-compat.mjs
