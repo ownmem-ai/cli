@@ -4,18 +4,38 @@
   "description": "ownmem nest mode: one end-to-end encrypted memory for every coding agent (Claude Code, Codex, ...). Sync your ownmem vault to a local folder and load it at session start via hooks.",
   "license": "MIT",
   "type": "module",
-  "bin": { "ownmem": "bin/ownmem.js" },
-  "files": ["bin", "dist", "README.md", "LICENSE"],
-  "engines": { "node": ">=20" },
-  "repository": { "type": "git", "url": "git+https://github.com/ownmem-ai/cli.git" },
+  "bin": {
+    "ownmem": "bin/ownmem.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ownmem-ai/cli.git"
+  },
   "homepage": "https://ownmem.ai/docs/nest-mode",
-  "keywords": ["ownmem", "agent-memory", "claude-code", "codex", "end-to-end-encryption", "zero-knowledge", "mcp"],
+  "keywords": [
+    "ownmem",
+    "agent-memory",
+    "claude-code",
+    "codex",
+    "end-to-end-encryption",
+    "zero-knowledge",
+    "mcp"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepare": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run test/unit",
-    "test:e2e": "vitest run test/e2e"
+    "test:e2e": "vitest run test/e2e",
+    "prepublishOnly": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@napi-rs/keyring": "^2.1.2",

@@ -65,7 +65,7 @@ https://ownmem.ai/chat once first.
 ## Develop
 
 ```bash
-npm install && npm run build && npm test
+npm install && npm run build && npm test   # dist/ is committed (GitHub installs need no build): rebuild before committing
 # end-to-end against a LOCAL ownmem-app dev server (scripted test model), never production:
 #   (in ownmem-app) OWNMEM_TEST_MOCK_MODEL=1 NEXT_DIST_DIR=.next-cli-e2e npx next dev -p 3101
 OWNMEM_APP_DIR=../ownmem-app BASE=http://localhost:3101 node test/e2e/web-compat.mjs

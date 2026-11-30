@@ -1,0 +1,146 @@
+export class AuthError extends Error {
+    constructor(msg = "Not signed in.") { super(msg); this.name = "AuthError"; }
+}
+export class ConflictError extends Error {
+    cloudVersion;
+    constructor(cloudVersion) {
+        super("Cloud vault is newer.");
+        this.cloudVersion = cloudVersion;
+        this.name = "ConflictError";
+    }
+}
+export class QuotaError extends Error {
+    sizeBytes;
+    quotaBytes;
+    constructor(sizeBytes, quotaBytes, msg) {
+        super(msg);
+        this.sizeBytes = sizeBytes;
+        this.quotaBytes = quotaBytes;
+        this.name = "QuotaError";
+    }
+}
+export class HttpError extends Error {
+    status;
+    constructor(status, msg) {
+        super(msg);
+        this.status = status;
+        this.name = "HttpError";
+    }
+}
+const UA = "ownmem-cli/0.1";
+/** Minimal cookie jar: name → value, enough for Better Auth's session cookies. */
+export function applySetCookies(jar, setCookies) {
+    const out = { ...jar };
+    for (const sc of setCookies) {
+        const [pair, ...attrs] = sc.split(";");
+        const i = pair.indexOf("=");
+        if (i <= 0)
+            continue;
+        const name = pair.slice(0, i).trim();
+        const value = pair.slice(i + 1).trim();
+        const expired = attrs.some((a) => /^\s*max-age\s*=\s*(0|-\d+)\s*$/i.test(a)) ||
+            attrs.some((a) => { const m = a.match(/^\s*expires\s*=\s*(.+)$/i); return m ? Date.parse(m[1]) < Date.now() : false; });
+        if (expired || value === "")
+            delete out[name];
+        else
+            out[name] = value;
+    }
+    return out;
+}
+export class VaultClient {
+    cookies;
+    timeoutMs;
+    origin;
+    constructor(server, cookies = {}, timeoutMs = 30_000) {
+        this.cookies = cookies;
+        this.timeoutMs = timeoutMs;
+        this.origin = new URL(server).origin;
+    }
+    url(p) { return `${this.origin}/chat${p}`; }
+    cookieHeader() {
+        const c = Object.entries(this.cookies).map(([k, v]) => `${k}=${v}`).join("; ");
+        return c ? { cookie: c } : {};
+    }
+    async req(p, init = {}) {
+        const headers = { "user-agent": UA, ...this.cookieHeader(), ...init.headers };
+        let r;
+        try {
+            r = await fetch(this.url(p), { ...init, headers, redirect: "manual", signal: AbortSignal.timeout(this.timeoutMs) });
+        }
+        catch (e) {
+            throw new HttpError(0, `Network error talking to ${this.origin}: ${e.message}`);
+        }
+        const sc = typeof r.headers.getSetCookie === "function" ? r.headers.getSetCookie() : [];
+        if (sc.length)
+            this.cookies = applySetCookies(this.cookies, sc);
+        return r;
+    }
+    static async err(r) {
+        try {
+            const j = (await r.json());
+            if (j.error)
+                return j.error;
+            return { code: String(j.code ?? r.status), message: String(j.message ?? r.statusText) };
+        }
+        catch {
+            return { code: String(r.status), message: r.statusText || `HTTP ${r.status}` };
+        }
+    }
+    async json(p, init) {
+        const r = await this.req(p, init);
+        if (!r.ok) {
+            const e = await VaultClient.err(r);
+            if (r.status === 401)
+                throw new AuthError(e.message);
+            throw new HttpError(r.status, e.message);
+        }
+        return r.json();
+    }
+    kdf(email) {
+        return this.json(`/api/vault/kdf?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+    }
+    /** Better Auth email sign-in. The Origin header is the app's own origin (Better Auth CSRF check). */
+    async signIn(email, authKey) {
+        const r = await this.req("/api/auth/sign-in/email", {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: this.origin },
+            body: JSON.stringify({ email: email.trim().toLowerCase(), password: authKey }),
+        });
+        if (r.status === 401)
+            throw new AuthError("Wrong email or passphrase.");
+        if (r.status === 429)
+            throw new HttpError(429, "Too many sign-in attempts. Wait a minute and retry.");
+        if (!r.ok)
+            throw new HttpError(r.status, (await VaultClient.err(r)).message || "Sign-in failed");
+        if (!Object.keys(this.cookies).some((k) => k.includes("session_token")))
+            throw new HttpError(500, "Sign-in returned no session cookie.");
+    }
+    getMeta() { return this.json("/api/vault"); }
+    async getVersion() { return (await this.json("/api/vault/version")).version; }
+    async download(version) {
+        const r = await this.req(`/api/vault/blob?version=${version}`);
+        if (r.status === 401)
+            throw new AuthError((await VaultClient.err(r)).message);
+        if (!r.ok)
+            throw new HttpError(r.status, (await VaultClient.err(r)).message);
+        return new Uint8Array(await r.arrayBuffer());
+    }
+    async upload(blob, baseVersion) {
+        const r = await this.req("/api/vault/blob", {
+            method: "PUT",
+            headers: { "content-type": "application/octet-stream", "x-base-version": String(baseVersion), origin: this.origin },
+            body: blob,
+        });
+        if (r.status === 409)
+            throw new ConflictError(Number((await VaultClient.err(r)).cloudVersion ?? -1));
+        if (r.status === 413) {
+            const e = await VaultClient.err(r);
+            throw new QuotaError(Number(e.sizeBytes ?? blob.length), Number(e.quotaBytes ?? 0), e.message);
+        }
+        if (r.status === 401)
+            throw new AuthError((await VaultClient.err(r)).message);
+        if (!r.ok)
+            throw new HttpError(r.status, (await VaultClient.err(r)).message);
+        return r.json();
+    }
+}

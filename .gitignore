@@ -1,5 +1,4 @@
 node_modules/
-dist/
 .e2e/
 *.log
 .DS_Store

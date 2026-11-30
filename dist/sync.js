@@ -1,0 +1,139 @@
+/**
+ * pull / push / sync — the web client's doSync (ownmem-app/lib/vault.ts) with the local folder as the
+ * working copy:
+ *   local  = base snapshot + edits found on disk (localfs.localSnapshot)
+ *   remote = decrypt(download(cloud version)) → migrateLayout (legacy flat vaults)
+ *   merged = merge3(local, remote, hashes(base))   per-file 3-way merge, conflict copies, chat union
+ *   upload = encryptBlob(DEK, packSnapshot(merged)) with X-Base-Version; 409 → re-pull, merge, retry
+ * The base (last synced snapshot) is kept on disk as the encrypted blob it came from.
+ */
+import { decryptBlob, encryptBlob } from "./core/crypto.js";
+import { packSnapshot, unpackSnapshot } from "./core/pack.js";
+import { merge3, snapshotHashes, conflictPath } from "./core/merge3.js";
+import { migrateLayout } from "./core/layout.js";
+import { ConflictError, QuotaError } from "./api.js";
+import { localSnapshot, scanDisk, writeSnapshot } from "./localfs.js";
+import { loadBase, saveBase, saveState, withLock, UserError, requireState } from "./state.js";
+import { openSession, withAuth, persistCookies } from "./session.js";
+const EMPTY = { files: {}, tombstones: {} };
+const sameHashes = (a, b) => {
+    const ka = Object.keys(a), kb = Object.keys(b);
+    return ka.length === kb.length && ka.every((k) => a[k] === b[k]);
+};
+async function decryptSnapshot(u, blob) {
+    return unpackSnapshot(await decryptBlob(u.dek, blob));
+}
+export async function runSync(mode, opts = {}) {
+    const now = opts.now ?? Date.now;
+    return withLock(async () => {
+        const state = requireState();
+        const u = await openSession(state);
+        try {
+            return await syncLocked(u, mode, now);
+        }
+        finally {
+            await persistCookies(u).catch(() => { });
+        }
+    });
+}
+async function syncLocked(u, mode, now) {
+    const st = u.state;
+    const baseBlob = loadBase();
+    let base = baseBlob && st.baseVersion > 0 ? await decryptSnapshot(u, baseBlob) : EMPTY;
+    // No base on disk although we synced before (cache wiped): merge without a base → differences kept both ways.
+    let noBase = Boolean(st.noBase) || (st.baseVersion > 0 && !baseBlob);
+    const scan = scanDisk(st.root);
+    let working = localSnapshot(base, scan, now());
+    const res = {
+        version: st.baseVersion, pulled: false, pushed: false, fromCloud: [], uploaded: [], conflicts: [], chatMerges: [],
+        disk: { written: [], deleted: [], deferred: [] }, skipped: scan.skipped, dirty: false,
+    };
+    let dirty = !sameHashes(snapshotHashes(working), snapshotHashes(base)) || noBase;
+    const conflictName = (p) => conflictPath(p, st.device, now());
+    let cloudVersion = await withAuth(u, () => u.client.getVersion());
+    for (let attempt = 0; attempt < 3; attempt++) {
+        if (cloudVersion > st.baseVersion || (noBase && cloudVersion > 0)) {
+            const blob = await withAuth(u, () => u.client.download(cloudVersion));
+            const remote = migrateLayout(await decryptSnapshot(u, blob)).snapshot;
+            const synced = noBase ? {} : snapshotHashes(base);
+            const r = merge3(working, remote, synced, st.device, now());
+            res.fromCloud.push(...r.remoteWins);
+            res.conflicts.push(...r.conflicts);
+            res.chatMerges.push(...r.chatMerges);
+            working = r.merged;
+            base = remote;
+            saveBase(blob);
+            st.baseVersion = cloudVersion;
+            st.noBase = false;
+            noBase = false;
+            saveState(st);
+            dirty = r.localWins.length > 0;
+            res.pulled = true;
+            res.version = cloudVersion;
+        }
+        else if (noBase && cloudVersion === 0) {
+            noBase = false;
+            st.noBase = false;
+            dirty = Object.keys(working.files).length > 0;
+        }
+        if (!dirty || mode === "pull")
+            break;
+        const payload = packSnapshot(working);
+        const blob = await encryptBlob(u.dek, payload);
+        if (st.quotaBytes && blob.length > Math.max(st.quotaBytes, st.sizeBytes ?? 0))
+            throw new UserError(`Encrypted vault would be ${blob.length} bytes, over your storage (${st.quotaBytes} bytes). Delete some memories or add storage in the web app.`);
+        try {
+            const up = await withAuth(u, () => u.client.upload(blob, st.baseVersion));
+            const before = snapshotHashes(base);
+            for (const [p, h] of Object.entries(snapshotHashes(working)))
+                if (before[p] !== h)
+                    res.uploaded.push(p);
+            base = working;
+            saveBase(blob);
+            Object.assign(st, { baseVersion: up.version, sizeBytes: up.sizeBytes, quotaBytes: up.quotaBytes });
+            saveState(st);
+            res.pushed = true;
+            res.version = up.version;
+            dirty = false;
+            break;
+        }
+        catch (e) {
+            if (e instanceof ConflictError && attempt < 2) {
+                cloudVersion = await withAuth(u, () => u.client.getVersion());
+                continue;
+            }
+            if (e instanceof QuotaError)
+                throw new UserError(e.message);
+            throw e;
+        }
+    }
+    res.disk = writeSnapshot(st.root, working, scan, conflictName);
+    for (const d of res.disk.deferred)
+        res.conflicts.push(d);
+    res.dirty = dirty || res.disk.deferred.length > 0;
+    st.lastSyncAt = now();
+    saveState(st);
+    res.sizeBytes = st.sizeBytes;
+    res.quotaBytes = st.quotaBytes;
+    res.uploaded.sort();
+    return res;
+}
+export function formatResult(r, mode) {
+    const lines = [];
+    lines.push(`${mode}: vault version ${r.version}${r.pushed ? " (uploaded)" : ""}${r.pulled ? " (pulled)" : ""}`);
+    if (r.fromCloud.length)
+        lines.push(`  from cloud: ${r.fromCloud.length} file(s)`);
+    if (r.uploaded.length)
+        lines.push(`  uploaded changes: ${r.uploaded.length} file(s)`);
+    for (const c of r.conflicts)
+        lines.push(`  CONFLICT ${c.path}: your copy kept as ${c.copyPath}`);
+    for (const c of r.chatMerges)
+        lines.push(`  merged chat ${c}`);
+    for (const s of r.skipped)
+        lines.push(`  skipped ${s}`);
+    if (r.dirty && mode === "pull")
+        lines.push("  local edits not uploaded yet (run ownmem push)");
+    if (!r.pulled && !r.pushed && !r.fromCloud.length)
+        lines.push("  already up to date");
+    return lines.join("\n");
+}
