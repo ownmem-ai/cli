@@ -1,0 +1,30 @@
+{
+  "name": "@ownmem/cli",
+  "version": "0.1.0",
+  "description": "ownmem nest mode: one end-to-end encrypted memory for every coding agent (Claude Code, Codex, ...). Sync your ownmem vault to a local folder and load it at session start via hooks.",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "ownmem": "bin/ownmem.js" },
+  "files": ["bin", "dist", "README.md", "LICENSE"],
+  "engines": { "node": ">=20" },
+  "repository": { "type": "git", "url": "git+https://github.com/ownmem-ai/cli.git" },
+  "homepage": "https://ownmem.ai/docs/nest-mode",
+  "keywords": ["ownmem", "agent-memory", "claude-code", "codex", "end-to-end-encryption", "zero-knowledge", "mcp"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run test/unit",
+    "test:e2e": "vitest run test/e2e"
+  },
+  "dependencies": {
+    "@napi-rs/keyring": "^2.1.2",
+    "fflate": "^0.8.3",
+    "hash-wasm": "^4.13.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
