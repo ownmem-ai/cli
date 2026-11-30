@@ -106,7 +106,7 @@ export class VaultClient {
       headers: { "content-type": "application/json", origin: this.origin },
       body: JSON.stringify({ email: email.trim().toLowerCase(), password: authKey }),
     });
-    if (r.status === 401) throw new AuthError("Wrong email or passphrase.");
+    if (r.status === 401) throw new AuthError("Wrong email or passphrase. Signed up with an email code or Google? Add a passphrase first: https://ownmem.ai/chat → Settings → Security.");
     if (r.status === 429) throw new HttpError(429, "Too many sign-in attempts. Wait a minute and retry.");
     if (!r.ok) throw new HttpError(r.status, (await VaultClient.err(r)).message || "Sign-in failed");
     if (!Object.keys(this.cookies).some((k) => k.includes("session_token"))) throw new HttpError(500, "Sign-in returned no session cookie.");

@@ -50,6 +50,9 @@ const a = await ctxA.newPage();
 
 async function signup(page) {
   await page.goto("/chat/signup");
+  // The default may be the email-code form; this test uses a passphrase account.
+  await page.getByTestId("use-passphrase").or(page.getByTestId("pass1")).first().waitFor();
+  if (await page.getByTestId("use-passphrase").isVisible()) await page.getByTestId("use-passphrase").click();
   await page.getByTestId("email").fill(EMAIL);
   await page.getByTestId("pass1").fill(PASS);
   await page.getByTestId("pass2").fill(PASS);
@@ -117,6 +120,8 @@ try {
   const ctxB = await browser.newContext({ baseURL: BASE, viewport: { width: 1400, height: 900 }, locale: "en-US" });
   const b = await ctxB.newPage();
   await b.goto("/chat/login");
+  await b.getByTestId("use-passphrase").or(b.getByTestId("signin-pass")).first().waitFor();
+  if (await b.getByTestId("use-passphrase").isVisible()) await b.getByTestId("use-passphrase").click();
   await b.getByTestId("signin-email").fill(EMAIL);
   await b.getByTestId("signin-pass").fill(PASS);
   await b.getByTestId("signin-submit").click();

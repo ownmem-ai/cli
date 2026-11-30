@@ -109,7 +109,7 @@ export class VaultClient {
             body: JSON.stringify({ email: email.trim().toLowerCase(), password: authKey }),
         });
         if (r.status === 401)
-            throw new AuthError("Wrong email or passphrase.");
+            throw new AuthError("Wrong email or passphrase. Signed up with an email code or Google? Add a passphrase first: https://ownmem.ai/chat → Settings → Security.");
         if (r.status === 429)
             throw new HttpError(429, "Too many sign-in attempts. Wait a minute and retry.");
         if (!r.ok)
