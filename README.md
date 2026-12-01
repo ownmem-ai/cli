@@ -5,12 +5,25 @@ plain Markdown folder (`~/ownmem/memories`) and wires Claude Code and Codex CLI 
 your rules and resident memory, and everything an agent writes is encrypted on your machine and synced to all
 your other machines and to the ownmem web app. No git, no server that can read your notes.
 
+Install (Node ≥ 20). Copy the whole line; the URL ends in `main.tar.gz`. Run the same command again to update:
+
 ```bash
-npm install -g https://github.com/ownmem-ai/cli/archive/refs/heads/main.tar.gz   # Node ≥ 20
+npm install -g https://github.com/ownmem-ai/cli/archive/refs/heads/main.tar.gz
+```
+
+```bash
 ownmem login                            # approve this computer in your browser (type the 6-digit code)
 #   or: ownmem login --passphrase         # email + vault passphrase (keys derived locally)
 ownmem install claude                   # and/or: ownmem install codex
+ownmem status                           # logged in? unlocked? last sync, hooks per tool, Codex trust
 ```
+
+**Codex: trust the hooks.** Codex doesn't run new hooks until you trust them, so after `ownmem install codex` your
+memory isn't loaded yet: open Codex (`codex`), type `/hooks`, review the two ownmem hooks (SessionStart and Stop)
+and trust them, then start a new session. `ownmem status` shows `trust: trusted` once that's done. (Codex desktop app:
+Settings → Hooks.) Claude Code has no such step: start a new session after `ownmem install claude`.
+
+Every command has help: `ownmem <command> --help` or `ownmem help <command>`.
 
 Full guide: https://ownmem.ai/docs/nest-mode
 
@@ -60,10 +73,15 @@ renewed silently: when it expires (30 days unused), run `ownmem login` again.
 | `ownmem context [--agent ID] [--max-bytes N]` | print the resident bundle: rules, shared resident, agent resident, file index |
 | `ownmem install claude\|codex [--agent-id ID]` | SessionStart (sync + context) and Stop (sync) hooks, standing instructions in `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`, agent folder |
 | `ownmem uninstall claude\|codex\|all` | remove hooks and instructions (memories stay) |
-| `ownmem status` / `lock` / `unlock` / `logout` | account state and key handling |
+| `ownmem status [--json]` | logged in?, key unlocked?, local folder, last sync, hooks configured per tool, and whether Codex trusts them |
+| `ownmem lock` / `unlock` / `logout` | remove the key from this machine / put it back / forget this machine. After `lock`, passphrase accounts run `ownmem unlock`; accounts without a passphrase run `ownmem login` and approve in the browser |
+| `ownmem <command> --help` | usage, options and examples for any command (also `ownmem help <command>`) |
 
 Hooks never block your agent: if the network is down the session starts with the local copy and a note.
-Codex asks you to review and trust new hooks the next time it starts.
+Codex hooks go in `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), where Codex discovers user hooks; a
+`[core] hooksPath` entry in `config.toml` is not a Codex setting and is ignored. Install and uninstall keep each
+file's permissions, and uninstall deletes the `hooks.json.ownmem-backup` it made. The session bundle is capped at
+9,000 bytes by default (under Claude Code's 10,000-character limit for hook context).
 
 **Google sign-in accounts:** log in with your account email and your **vault passphrase** (the one you set on
 first sign-in at ownmem.ai/chat/welcome), not your Google password. If you never created a vault, open
@@ -72,10 +90,11 @@ https://ownmem.ai/chat once first.
 ## Develop
 
 ```bash
-npm install && npm run build && npm test   # dist/ is committed (installs from the GitHub tarball need no build): rebuild before committing
+npm install && npm test   # builds dist/ then runs the unit tests; dist/ is committed (installs from the GitHub tarball need no build): rebuild before committing
 # end-to-end against a LOCAL ownmem-app dev server (scripted test model), never production:
 #   (in ownmem-app) OWNMEM_TEST_MOCK_MODEL=1 NEXT_DIST_DIR=.next-cli-e2e npx next dev -p 3101
 OWNMEM_APP_DIR=../ownmem-app BASE=http://localhost:3101 node test/e2e/web-compat.mjs
+OWNMEM_APP_DIR=../ownmem-app BASE=http://localhost:3101 node test/e2e/device-link.mjs
 ```
 
 Dependencies: `hash-wasm` (Argon2id, MIT), `fflate` (zip, MIT) — the same libraries and versions as the web

@@ -97,6 +97,13 @@ try {
   const profiles = findFile(path.join(work, "m1", "ownmem", "memories"), /profile\.md$/);
   assert.equal(profiles.length, 1, "web profile.md pulled");
   assert.match(read(profiles[0]), /oolong tea/);
+  const onDisk = findFile(path.join(work, "m1", "ownmem", "memories"), /\.md$/).length;
+  const counts = login.match(/from cloud: (\d+) memory file\(s\) written to disk(?:; (\d+) chat record\(s\))?/);
+  assert.ok(counts, "login reports memory files and chat records separately");
+  assert.equal(Number(counts[1]), onDisk, "reported memory file count = files on disk");
+  assert.ok(Number(counts[2] ?? 0) >= 1, "the web chat is counted as a chat record, not a memory file");
+  assert.match(login, new RegExp(`now: ${onDisk} memory file\\(s\\) on disk`));
+  console.log(`  ✓ counts: ${counts[1]} memory file(s) on disk, ${counts[2]} chat record(s) in the vault`);
   const webProfileRel = path.relative(path.join(work, "m1", "ownmem", "memories"), profiles[0]);
   console.log(`  ✓ ${webProfileRel}: ${read(profiles[0]).split("\n").find((l) => /oolong/.test(l))}`);
 
@@ -107,6 +114,29 @@ try {
   assert.match(settings.hooks.SessionStart[0].hooks[0].command, /hook session-start --tool claude --agent claude-m1-e2e1/);
   assert.match(settings.hooks.Stop[0].hooks[0].command, /hook stop/);
   assert.match(read(path.join(work, "m1", "home", ".claude", "CLAUDE.md")), /ownmem:begin/);
+  assert.match(inst, /Next step:[\s\S]*new Claude Code session/);
+
+  step("cli: install codex → next step tells the user to trust the hooks in /hooks; status shows NOT TRUSTED; modes kept");
+  const codexHooks = path.join(work, "m1", "home", ".codex", "hooks.json");
+  write(codexHooks, JSON.stringify({ hooks: {} }, null, 2) + "\n");
+  fs.chmodSync(codexHooks, 0o644);
+  const instCodex = cli("m1", ["install", "codex", "--agent-id", "codex-m1-e2e1"]);
+  console.log(instCodex.trim());
+  assert.match(instCodex, /Type \/hooks, review the two ownmem hooks/);
+  assert.equal(fs.statSync(codexHooks).mode & 0o777, 0o644);
+  const status = cli("m1", ["status"]);
+  console.log(status.trim());
+  assert.match(status, /Key:\s+unlocked/);
+  assert.match(status, /Claude Code\s+hooks in .*settings\.json \(agent claude-m1-e2e1\)/);
+  assert.match(status, /trust: NOT TRUSTED \(SessionStart: untrusted, Stop: untrusted\)/);
+  assert.match(cli("m1", ["install", "codex", "--help"]), /Usage: ownmem install/);
+  assert.ok(Buffer.byteLength(cli("m1", ["context", "--max-bytes", "1000"])) <= 1001, "context cap holds (+ newline)");
+  cli("m1", ["uninstall", "codex"]);
+  assert.deepEqual(JSON.parse(read(codexHooks)), {}, "ownmem hooks removed");
+  assert.equal(fs.statSync(codexHooks).mode & 0o777, 0o644, "uninstall keeps 0644");
+  assert.equal(fs.existsSync(codexHooks + ".ownmem-backup"), false, "backup removed");
+  console.log("  ✓ codex install/status/uninstall");
+
   write(mem("m1", "devices/claude-m1-e2e1/notes.md"), "# Notes\n\n- 2026-11-30: CLI marker zebra-7781 (written by the ownmem CLI)\n");
   console.log(cli("m1", ["sync"]).trim());
 
@@ -182,6 +212,15 @@ try {
   assert.equal(baseBin.subarray(0, 4).toString(), "OMV1");
   assert.equal(baseBin.includes(Buffer.from("Lisbon")), false);
   console.log(`  ✓ base.bin ${baseBin.length} bytes (multiple of 65536: ${baseBin.length % 65536 === 0})`);
+
+  step("lock → told to run `ownmem unlock` (passphrase account); sync while locked says the same; unlock restores");
+  assert.match(cli("m1", ["lock"]), /To unlock: ownmem unlock/);
+  let lockedErr = "";
+  try { cli("m1", ["sync"]); } catch (e) { lockedErr = String(e.stderr); }
+  assert.match(lockedErr, /locked on this machine.*Run: ownmem unlock/);
+  cli("m1", ["unlock", "--passphrase-stdin"], PASS + "\n");
+  assert.match(cli("m1", ["sync"]), /sync: vault version/);
+  console.log("  ✓ lock/unlock guidance");
 
   step("uninstall restores the temp HOME config");
   cli("m1", ["uninstall", "claude"]);

@@ -11,6 +11,7 @@ import { decryptBlob, encryptBlob } from "./core/crypto.js";
 import { packSnapshot, unpackSnapshot } from "./core/pack.js";
 import { merge3, snapshotHashes, conflictPath } from "./core/merge3.js";
 import { migrateLayout } from "./core/layout.js";
+import { isMemoryPath } from "./core/vfs.js";
 import { ConflictError, QuotaError } from "./api.js";
 import { localSnapshot, scanDisk, writeSnapshot } from "./localfs.js";
 import { loadBase, saveBase, saveState, withLock, UserError, requireState } from "./state.js";
@@ -47,6 +48,7 @@ async function syncLocked(u, mode, now) {
     const res = {
         version: st.baseVersion, pulled: false, pushed: false, fromCloud: [], uploaded: [], conflicts: [], chatMerges: [],
         disk: { written: [], deleted: [], deferred: [] }, skipped: scan.skipped, dirty: false,
+        totals: { memoryFiles: 0, chatRecords: 0 }, fromCloudMemories: 0, fromCloudChats: 0, deletedFromCloud: 0,
     };
     let dirty = !sameHashes(snapshotHashes(working), snapshotHashes(base)) || noBase;
     const conflictName = (p) => conflictPath(p, st.device, now());
@@ -116,13 +118,25 @@ async function syncLocked(u, mode, now) {
     res.sizeBytes = st.sizeBytes;
     res.quotaBytes = st.quotaBytes;
     res.uploaded.sort();
+    const paths = Object.keys(working.files);
+    res.totals = { memoryFiles: paths.filter(isMemoryPath).length, chatRecords: paths.filter((p) => !isMemoryPath(p)).length };
+    const cloud = [...new Set(res.fromCloud)];
+    res.fromCloudMemories = cloud.filter((p) => working.files[p] && isMemoryPath(p)).length;
+    res.fromCloudChats = cloud.filter((p) => working.files[p] && !isMemoryPath(p)).length;
+    res.deletedFromCloud = cloud.filter((p) => !working.files[p]).length;
     return res;
 }
 export function formatResult(r, mode) {
     const lines = [];
     lines.push(`${mode}: vault version ${r.version}${r.pushed ? " (uploaded)" : ""}${r.pulled ? " (pulled)" : ""}`);
-    if (r.fromCloud.length)
-        lines.push(`  from cloud: ${r.fromCloud.length} file(s)`);
+    if (r.fromCloud.length) {
+        const parts = [
+            r.fromCloudMemories ? `${r.fromCloudMemories} memory file(s) written to disk` : "",
+            r.fromCloudChats ? `${r.fromCloudChats} chat record(s) merged (chats stay encrypted in the vault, not on disk)` : "",
+            r.deletedFromCloud ? `${r.deletedFromCloud} deletion(s) applied` : "",
+        ].filter(Boolean);
+        lines.push(`  from cloud: ${parts.join("; ")}`);
+    }
     if (r.uploaded.length)
         lines.push(`  uploaded changes: ${r.uploaded.length} file(s)`);
     for (const c of r.conflicts)
@@ -135,5 +149,7 @@ export function formatResult(r, mode) {
         lines.push("  local edits not uploaded yet (run ownmem push)");
     if (!r.pulled && !r.pushed && !r.fromCloud.length)
         lines.push("  already up to date");
+    if (r.totals)
+        lines.push(`  now: ${r.totals.memoryFiles} memory file(s) on disk, ${r.totals.chatRecords} chat record(s) kept in the vault only`);
     return lines.join("\n");
 }

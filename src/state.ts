@@ -53,12 +53,22 @@ function ensureDir(d: string) {
   fs.mkdirSync(d, { recursive: true, mode: 0o700 });
 }
 
-/** Atomic write with 0600 permissions. */
-export function writeFileAtomic(file: string, data: string | Uint8Array) {
+/** Atomic write; 0600 unless another mode is given (applied exactly, regardless of umask). */
+export function writeFileAtomic(file: string, data: string | Uint8Array, mode = 0o600) {
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
+  fs.writeFileSync(tmp, data, { mode });
+  fs.chmodSync(tmp, mode);
   fs.renameSync(tmp, file);
+}
+
+/** Permission bits of an existing file, or `fallback` if it doesn't exist. */
+export function fileMode(file: string, fallback: number): number {
+  try {
+    return fs.statSync(file).mode & 0o777;
+  } catch {
+    return fallback;
+  }
 }
 
 export function loadState(): State | null {

@@ -149,10 +149,18 @@ export async function uploadWithProof(u, fn) {
         return withAuth(u, () => fn(u.proof));
     }
 }
+/** Accounts with a vault passphrase can `unlock`; passphrase-less ones (email code / Google / passkey) re-approve from a browser. */
+export const hasPassphrase = (state) => Boolean(state.wrappedDek);
+/** The one instruction to get the vault key back onto this machine. */
+export function unlockHint(state) {
+    return hasPassphrase(state)
+        ? "Run: ownmem unlock   (asks for your vault passphrase)"
+        : "Run: ownmem login   and approve this computer in your browser (your account has no vault passphrase, so `ownmem unlock` can't be used)";
+}
 export async function openSession(state) {
     const secrets = await loadSecrets(state.server, state.email);
     if (!secrets)
-        throw new UserError("The vault key is not on this machine (locked). Run: ownmem unlock");
+        throw new UserError(`ownmem is locked on this machine (the vault key isn't here). ${unlockHint(state)}`);
     const client = new VaultClient(state.server, secrets.cookies);
     const raw = fromB64(secrets.dek);
     const dek = await dekKey(raw);

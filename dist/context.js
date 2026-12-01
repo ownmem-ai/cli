@@ -13,7 +13,20 @@ export const QUEEN_ROOT = `${SHARED_ROOT}/queen`;
 export const RULES_PATH = `${QUEEN_ROOT}/rules.md`;
 export const STRATEGY_PATH = `${QUEEN_ROOT}/strategy.md`;
 export const agentRoot = (folder) => `${DEVICES_ROOT}/${folder}`;
-export const DEFAULT_MAX_BYTES = 12_000;
+/** Under Claude Code's 10,000-character cap for SessionStart additionalContext (bytes ≥ characters). */
+export const DEFAULT_MAX_BYTES = 9_000;
+/** Longest prefix of `s` that is at most `n` UTF-8 bytes (never splits a character). */
+export function cutBytes(s, n) {
+    if (n <= 0)
+        return "";
+    const b = Buffer.from(s, "utf8");
+    if (b.length <= n)
+        return s;
+    let end = n;
+    while (end > 0 && (b[end] & 0xc0) === 0x80)
+        end--; // back off continuation bytes
+    return b.subarray(0, end).toString("utf8");
+}
 export function describe(content) {
     const fm = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     if (fm) {
@@ -63,28 +76,37 @@ export function buildContext(o) {
         return `- ${p.slice("/memories/".length)} (${fmtSize(Buffer.byteLength(f.content))})${d ? ` — ${d}` : ""}`;
     });
     const enc = (s) => Buffer.byteLength(s);
+    const cutNote = `\n… (truncated to ${max} bytes; read the full files from ${mem})\n`;
     let out = head.join("\n") + "\n\n";
     for (const l of layers) {
-        if (enc(out + l) > max) {
-            const room = Math.max(0, max - enc(out) - 200);
-            out += l.slice(0, room) + `\n… (truncated; read the full file from ${mem})\n`;
+        if (enc(out + l + "\n") > max) {
+            const note = `\n… (truncated; read the full file from ${mem})\n`;
+            out += cutBytes(l, max - enc(out) - enc(note)) + note;
             break;
         }
         out += l + "\n";
     }
-    if (indexLines.length) {
-        let idx = `## Index (paths under ${mem}/)\n\n`;
+    if (indexLines.length && enc(out) < max) {
+        const idxHead = `## Index (paths under ${mem}/)\n\n`;
+        const more = (k) => `- … ${k} more file(s); list ${mem} to see them\n`;
+        let idx = "";
         let n = 0;
         for (const line of indexLines) {
-            if (enc(out + idx + line + "\n") > max - 120)
+            const rest = indexLines.length - n - 1;
+            // keep room for the "… more" line that follows if this isn't the last entry
+            if (enc(out + idxHead + idx + line + "\n" + (rest ? more(rest) : "")) > max)
                 break;
             idx += line + "\n";
             n++;
         }
         if (n < indexLines.length)
-            idx += `- … ${indexLines.length - n} more file(s); list ${mem} to see them\n`;
-        out += idx;
+            idx += more(indexLines.length - n);
+        if (enc(out + idxHead + idx) <= max)
+            out += idxHead + idx;
     }
+    // Hard cap, whatever the pieces above did (e.g. a very long header): the result is never over `max` bytes.
+    if (enc(out) > max)
+        out = cutBytes(out, max - enc(cutNote)) + cutNote;
     return out;
 }
 export function readIfExists(p) {

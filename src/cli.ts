@@ -2,56 +2,34 @@
  * ownmem — nest mode CLI. One end-to-end encrypted memory for every agent, no git.
  * Usage: ownmem <command> [options]   (ownmem help)
  */
-import { parseArgs } from "node:util";
+import { parseArgs, type ParseArgsConfig } from "node:util";
 import path from "node:path";
-import { loginWithPassphrase, loginWithDeviceLink, unlockWithPassphrase, readPassphrase, readLine } from "./session.js";
+import { loginWithPassphrase, loginWithDeviceLink, unlockWithPassphrase, readPassphrase, readLine, unlockHint, hasPassphrase } from "./session.js";
+import { VERSION, COMMANDS, commandHelp, mainHelp } from "./help.js";
+import { scanDisk } from "./localfs.js";
 import { encodeQR } from "qr";
 import { spawn } from "node:child_process";
 import { runSync, formatResult, type SyncMode } from "./sync.js";
 import { buildContext, DEFAULT_MAX_BYTES } from "./context.js";
-import { installTool, uninstallTool, isTool, seedAgentFolder, TOOLS, type Tool } from "./install.js";
+import { installTool, uninstallTool, isTool, seedAgentFolder, toolStatus, nextSteps, TOOLS, type Tool, type ToolStatus } from "./install.js";
 import { deleteSecrets, loadSecrets, storeKind } from "./secrets.js";
 import { clearState, configDir, defaultRoot, DEFAULT_SERVER, loadState, requireState, saveState, shortHost, UserError } from "./state.js";
 import { deviceFolder } from "./core/layout.js";
 import { randomBytes, toHex } from "./core/crypto.js";
 
-const VERSION = "0.1.0";
-
-const HELP = `ownmem ${VERSION} — one end-to-end encrypted memory for every agent (nest mode)
-
-Usage: ownmem <command> [options]
-
-Account
-  login [--server URL] [--dir PATH] [--no-browser]
-                       Approve this computer from a browser where ownmem is open: type the 6-digit code
-                       shown here. No passphrase needed; the vault key is sealed for this machine only.
-  login --passphrase [--email E] [--passphrase-stdin]
-                       Or sign in with your email + vault passphrase (keys derived locally).
-                       Either way the vault is downloaded and decrypted into PATH/memories (default ~/ownmem).
-  unlock [--passphrase-stdin]   Put the vault key back into the OS keychain after \`lock\`.
-  lock                 Remove the vault key and session from the keychain (files stay on disk).
-  logout               lock + forget this machine's sync state (files stay on disk).
-  status               Account, folder, version, agents, key store.
-
-Sync (local folder ⇄ encrypted vault, per-file 3-way merge like the web app)
-  sync [--quiet] [--json]   pull + merge + push
-  pull [--quiet] [--json]   download and merge only
-  push [--quiet] [--json]   same as sync (an upload always merges what is in the cloud first)
-
-Agents
-  context [--agent ID] [--max-bytes N]   Print the resident bundle (owner rules, shared resident,
-                       your resident, file index), size-capped (default ${DEFAULT_MAX_BYTES} bytes).
-  install claude|codex [--agent-id ID]   Add SessionStart/Stop hooks + standing instructions and
-                       create /memories/devices/<agent-id>/ for that tool on this machine.
-  uninstall claude|codex|all             Remove the hooks and instructions (memories are kept).
-  hook session-start|stop --agent ID   (used by the installed hooks; never fails)
-
-Environment: OWNMEM_DIR (folder), OWNMEM_CONFIG_DIR, OWNMEM_SECRET_STORE=file (no OS keychain; 0600 file).
-Docs: https://ownmem.ai/docs/nest-mode`;
-
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
-  const { values, positionals } = parseArgs({
+  if (cmd === "help" || cmd === "--help" || cmd === "-h" || cmd === undefined) {
+    const topic = cmd === "help" ? rest.find((a) => !a.startsWith("-")) : undefined;
+    if (topic && !COMMANDS[topic]) throw new UserError(`Unknown command "${topic}". Run: ownmem help`);
+    console.log(topic ? commandHelp(topic) : mainHelp());
+    return 0;
+  }
+  if (COMMANDS[cmd] && rest.some((a) => a === "--help" || a === "-h")) {
+    console.log(commandHelp(cmd));
+    return 0;
+  }
+  const { values, positionals } = parseArgsOrExplain(cmd, {
     args: rest,
     allowPositionals: true,
     options: {
@@ -72,12 +50,6 @@ async function main(argv: string[]): Promise<number> {
   });
 
   switch (cmd) {
-    case undefined:
-    case "help":
-    case "--help":
-    case "-h":
-      console.log(HELP);
-      return 0;
     case "--version":
     case "-v":
     case "version":
@@ -119,7 +91,7 @@ async function main(argv: string[]): Promise<number> {
 
     case "unlock": {
       const s = requireState();
-      if (!s.wrappedDek) throw new UserError("This vault has no passphrase. Run: ownmem login (approve from your browser).");
+      if (!hasPassphrase(s)) throw new UserError(`This account has no vault passphrase, so there is nothing to unlock with. ${unlockHint(s)}`);
       const passphrase = await readPassphrase("Vault passphrase: ", Boolean(values["passphrase-stdin"]));
       await unlockWithPassphrase(s, passphrase);
       console.log(`Unlocked. Key stored in: ${storeKind()}.`);
@@ -130,6 +102,8 @@ async function main(argv: string[]): Promise<number> {
       const s = requireState();
       await deleteSecrets(s.server, s.email);
       console.log("Locked: the vault key and session were removed from this machine. Files on disk were not touched.");
+      console.log("Hooks can't sync until you unlock (sessions still start with the local copy).");
+      console.log(`To unlock: ${unlockHint(s).replace(/^Run: /, "")}`);
       return 0;
     }
 
@@ -143,18 +117,36 @@ async function main(argv: string[]): Promise<number> {
 
     case "status": {
       const s = loadState();
+      const tools = TOOLS.map((t) => toolStatus(t));
       if (!s) {
-        console.log("Not logged in. Run: ownmem login");
+        if (values.json) console.log(JSON.stringify({ version: VERSION, loggedIn: false, tools }, null, 2));
+        else console.log(["ownmem " + VERSION, "Logged in:    no — run: ownmem login", "", ...formatTools(tools)].join("\n"));
         return 1;
       }
       const unlocked = Boolean(await loadSecrets(s.server, s.email).catch(() => null));
+      const folder = path.join(s.root, "memories");
+      const memoryFiles = scanDisk(s.root).files.size;
       const out = {
-        account: s.email, server: s.server, folder: path.join(s.root, "memories"), version: s.baseVersion,
+        version: VERSION, loggedIn: true, account: s.email, server: s.server, unlocked, keyStore: storeKind(),
+        passphrase: hasPassphrase(s), folder, memoryFiles, vaultVersion: s.baseVersion,
         lastSync: s.lastSyncAt ? new Date(s.lastSyncAt).toISOString() : null,
-        keyStore: storeKind(), unlocked, device: s.device, agents: s.agents, config: configDir(),
-        sizeBytes: s.sizeBytes ?? null, quotaBytes: s.quotaBytes ?? null,
+        device: s.device, agents: s.agents, config: configDir(),
+        sizeBytes: s.sizeBytes ?? null, quotaBytes: s.quotaBytes ?? null, tools,
       };
-      console.log(values.json ? JSON.stringify(out, null, 2) : Object.entries(out).map(([k, v]) => `${k}: ${typeof v === "object" && v ? JSON.stringify(v) : v}`).join("\n"));
+      if (values.json) {
+        console.log(JSON.stringify(out, null, 2));
+        return 0;
+      }
+      const ago = s.lastSyncAt ? ` (${timeAgo(Date.now() - s.lastSyncAt)})` : "";
+      console.log([
+        `ownmem ${VERSION}`,
+        `Logged in:    yes — ${s.email} on ${s.server}`,
+        `Key:          ${unlocked ? `unlocked (${storeKind()})` : `LOCKED — ${unlockHint(s)}`}`,
+        `Local folder: ${folder} (${memoryFiles} memory file(s))`,
+        `Last sync:    ${s.lastSyncAt ? new Date(s.lastSyncAt).toISOString() + ago : "never"} — vault version ${s.baseVersion}`,
+        "",
+        ...formatTools(tools),
+      ].join("\n"));
       return 0;
     }
 
@@ -189,13 +181,15 @@ async function main(argv: string[]): Promise<number> {
       console.log(`  hooks:        ${p.hooks} (SessionStart: sync + context; Stop: sync)`);
       console.log(`  instructions: ${p.instructions}`);
       console.log(`  memory dir:   ${dir}`);
-      if (tool === "codex") console.log("  Codex will ask you to review and trust the new hooks the next time it starts.");
       try {
         const r = await runSync("sync");
         console.log(formatResult(r, "sync"));
       } catch (e) {
         console.log(`  (sync after install failed: ${(e as Error).message}; the next session will retry)`);
       }
+      const st = toolStatus(tool);
+      for (const w of st.warnings) console.log(`  note: ${w}`);
+      console.log(`\nNext step:\n${nextSteps(st).map((l) => `  ${l}`).join("\n")}`);
       return 0;
     }
 
@@ -219,6 +213,44 @@ async function main(argv: string[]): Promise<number> {
     default:
       throw new UserError(`Unknown command "${cmd}". Run: ownmem help`);
   }
+}
+
+/** parseArgs, but an unknown/invalid option points at the command's --help instead of a bare Node error. */
+function parseArgsOrExplain<T extends ParseArgsConfig>(cmd: string, config: T): ReturnType<typeof parseArgs<T>> {
+  try {
+    return parseArgs(config);
+  } catch (e) {
+    const msg = (e as Error).message.replace(/\. To specify a positional argument.*$/s, "").replace(/\s+$/, "");
+    throw new UserError(`${msg}. Run: ownmem ${COMMANDS[cmd] ? `${cmd} --help` : "help"}`);
+  }
+}
+
+function timeAgo(ms: number): string {
+  const m = Math.round(ms / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+}
+
+function formatTools(tools: ToolStatus[]): string[] {
+  const out = ["Agent hooks:"];
+  for (const t of tools) {
+    if (!t.hooks.length) {
+      out.push(`  ${t.label.padEnd(12)} not installed (ownmem install ${t.tool})`);
+      continue;
+    }
+    const agents = [...new Set(t.hooks.map((h) => h.agent).filter(Boolean))].join(", ");
+    const missing = ["SessionStart", "Stop"].filter((e) => !t.hooks.some((h) => h.event === e));
+    out.push(`  ${t.label.padEnd(12)} hooks in ${t.hooksFile}${agents ? ` (agent ${agents})` : ""}${missing.length ? ` — missing ${missing.join(", ")}; re-run: ownmem install ${t.tool}` : ""}`);
+    if (t.tool === "codex") {
+      const by = t.hooks.map((h) => `${h.event}: ${h.trust}`).join(", ");
+      out.push(`  ${"".padEnd(12)} trust: ${t.trusted ? "trusted" : "NOT TRUSTED"} (${by})`);
+    }
+    for (const w of t.warnings) out.push(`  ${"".padEnd(12)} note: ${w}`);
+    if (!missing.length) for (const l of nextSteps(t)) out.push(`  ${"".padEnd(12)} ${l}`);
+  }
+  return out;
 }
 
 function soleAgent(agents: Record<string, { folder: string }>): string | undefined {

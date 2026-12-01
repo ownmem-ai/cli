@@ -1,6 +1,6 @@
 {
   "name": "@ownmem/cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ownmem nest mode: one end-to-end encrypted memory for every coding agent (Claude Code, Codex, ...). Sync your ownmem vault to a local folder and load it at session start via hooks.",
   "license": "MIT",
   "type": "module",
@@ -33,7 +33,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run test/unit",
+    "test": "tsc -p tsconfig.json && vitest run test/unit",
     "test:e2e": "vitest run test/e2e",
     "prepublishOnly": "tsc -p tsconfig.json"
   },
