@@ -70,7 +70,9 @@ export class VaultClient {
             r = await fetch(this.url(p), { ...init, headers, redirect: "manual", signal: AbortSignal.timeout(this.timeoutMs) });
         }
         catch (e) {
-            throw new HttpError(0, `Network error talking to ${this.origin}: ${e.message}`);
+            const cause = e.cause;
+            const why = [e.message, cause?.code ?? cause?.message].filter(Boolean).join(": ");
+            throw new HttpError(0, `Network error talking to ${this.origin}: ${why}`);
         }
         const sc = typeof r.headers.getSetCookie === "function" ? r.headers.getSetCookie() : [];
         if (sc.length)

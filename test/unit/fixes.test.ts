@@ -17,6 +17,8 @@ import {
 import { COMMAND_NAMES } from "../../src/help";
 
 const BIN = path.resolve(__dirname, "../../bin/ownmem.js");
+// install records go to <config>/installs.json: never touch the real ~/.config/ownmem from tests
+process.env.OWNMEM_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "ownmem-fix-cfg-"));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "ownmem-fix-"));
 const put = (root: string, rel: string, content: string) => {
   const f = path.join(root, rel);
@@ -228,7 +230,7 @@ describe("5. context --max-bytes is a hard cap", () => {
     put(home, "cfg/state.json", JSON.stringify({ v: 1, server: "http://127.0.0.1:9", email: "u@example.com", root, wrappedDek: "", baseVersion: 2, lastSyncAt: Date.now(), host: "h", device: "d", agents: {} }));
     const r = run(["context", "--max-bytes", "1000"], { HOME: home });
     expect(r.code).toBe(0);
-    expect(Buffer.byteLength(r.out)).toBeLessThanOrEqual(1001); // + console.log's newline
+    expect(Buffer.byteLength(r.out)).toBeLessThanOrEqual(1000); // every byte on stdout, final newline included
   });
 });
 
@@ -237,7 +239,7 @@ describe("6. install/uninstall keep file modes and clean up the backup", () => {
   beforeEach(() => { delete process.env.CODEX_HOME; });
   afterEach(() => { if (savedCodexHome !== undefined) process.env.CODEX_HOME = savedCodexHome; });
 
-  it.each(["codex", "claude"] as const)("%s: 0644 stays 0644 through install and uninstall; content restored; backup removed", (tool) => {
+  it.each(["codex", "claude"] as const)("%s: 0644 stays 0644 through install and uninstall; content restored; no backup file", (tool) => {
     const home = tmp();
     const paths = toolPaths(tool, home);
     const original = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "bash nest.sh stop", timeout: 60 }] }] } }, null, 2) + "\n";
@@ -248,15 +250,13 @@ describe("6. install/uninstall keep file modes and clean up the backup", () => {
     installTool(tool, { root: "/r", agent: `${tool}-h-ab12`, cli: "/node /ownmem.js", home });
     expect(mode(paths.hooks)).toBe(0o644);
     expect(mode(paths.instructions)).toBe(0o644);
-    expect(fs.readFileSync(backupPath(paths.hooks), "utf8")).toBe(original);
-    installTool(tool, { root: "/r", agent: `${tool}-h-ab12`, cli: "/node /ownmem.js", home }); // re-install keeps the pristine backup
-    expect(fs.readFileSync(backupPath(paths.hooks), "utf8")).toBe(original);
+    expect(fs.existsSync(backupPath(paths.hooks))).toBe(false);
+    installTool(tool, { root: "/r", agent: `${tool}-h-ab12`, cli: "/node /ownmem.js", home }); // re-install keeps the original
     uninstallTool(tool, home);
     expect(fs.readFileSync(paths.hooks, "utf8")).toBe(original);
     expect(mode(paths.hooks)).toBe(0o644);
     expect(mode(paths.instructions)).toBe(0o644);
     expect(fs.readFileSync(paths.instructions, "utf8")).toBe("# mine\n");
-    expect(fs.existsSync(backupPath(paths.hooks))).toBe(false);
   });
 
   it("a file left at 0600 by 0.1.0 gets its original mode back from the backup", () => {

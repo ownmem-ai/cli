@@ -13,12 +13,19 @@
  *   + the same block in ~/.codex/AGENTS.md
  * Re-running is idempotent; other hooks and the rest of each file are kept. Only entries whose command
  * runs this CLI's `hook` subcommand are replaced or removed.
+ *
+ * Uninstall restores files byte for byte when it can: install records, per file, the sha256 of what it wrote plus
+ * the file's original bytes and mode (<config>/installs.json). If the file still has exactly the bytes ownmem
+ * wrote, uninstall puts the original back (or deletes the file if there was none). If the user edited it since,
+ * only ownmem's entries are cut out of the text (format-preserving minimal edit) and the current mode is kept.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { writeFileAtomic, fileMode, UserError } from "./state.js";
+import { isDeepStrictEqual } from "node:util";
+import { writeFileAtomic, fileMode, configDir, UserError } from "./state.js";
+import { parseWithOffsets, removeChildren, applyEdits, type Edit, type JNode } from "./jsonedit.js";
 
 export const TOOLS = ["claude", "codex"] as const;
 export type Tool = (typeof TOOLS)[number];
@@ -57,11 +64,8 @@ function readJson(file: string): HooksFile {
   }
 }
 
+/** Pre-install copy written next to the hooks file by ownmem 0.1.0/0.1.1; still honored and then removed. */
 export const backupPath = (file: string) => `${file}.ownmem-backup`;
-/** Keep the pre-install file once (a re-install doesn't overwrite it); removed by a successful uninstall. */
-function backup(file: string) {
-  if (fs.existsSync(file) && !fs.existsSync(backupPath(file))) fs.copyFileSync(file, backupPath(file));
-}
 
 export function stripOwnmemHooks(h: HooksFile): HooksFile {
   const hooks = { ...(h.hooks ?? {}) };
@@ -110,9 +114,81 @@ export function upsertBlock(text: string, block: string): string {
   const sep = text && !text.endsWith("\n") ? "\n\n" : text ? "\n" : "";
   return text + sep + block + "\n";
 }
+/** Cut the managed block (and the blank-line separator `upsertBlock` put before it when appending); nothing else changes. */
 export function removeBlock(text: string): string {
-  const re = new RegExp(`\\n?${escape(BEGIN)}[\\s\\S]*?${escape(END)}\\n?`);
-  return text.replace(re, "\n").replace(/\n{2,}$/, "\n");
+  const m = new RegExp(`${escape(BEGIN)}[\\s\\S]*?${escape(END)}\\n?`).exec(text);
+  if (!m) return text;
+  let from = m.index;
+  const to = from + m[0].length;
+  // the blank line before the block is ours when nothing but a newline (or the end) follows it
+  if (text.slice(0, from).endsWith("\n\n") && (to === text.length || text[to] === "\n")) from -= 1;
+  return text.slice(0, from) + text.slice(to);
+}
+
+/**
+ * Remove ownmem's hook handlers from hooks-file text with a minimal edit: everything else keeps its exact bytes.
+ * A group left without handlers, an event left without groups and a `hooks` object left empty are removed too.
+ */
+export function stripOwnmemHooksText(text: string): string {
+  if (!text.trim()) return text;
+  const root = parseWithOffsets(text);
+  if (root.kind !== "object") return text;
+  const member = (o: JNode, key: string) => (o.kind === "object" ? o.members.find((m) => m.key === key)?.value : undefined);
+  const memberSpans = (o: Extract<JNode, { kind: "object" }>) => o.members.map((m) => ({ start: m.keyStart, end: m.value.end }));
+  const hooksIdx = root.members.findIndex((m) => m.key === "hooks");
+  const hooks = hooksIdx >= 0 ? root.members[hooksIdx].value : undefined;
+  if (!hooks || hooks.kind !== "object") return text;
+  const edits: Edit[] = [];
+  const emptiedEvents = new Set<number>();
+  hooks.members.forEach((ev, e) => {
+    const groups = ev.value;
+    if (groups.kind !== "array") return;
+    const emptiedGroups = new Set<number>();
+    const inner: Edit[] = [];
+    groups.items.forEach((g, gi) => {
+      const handlers = member(g, "hooks");
+      if (!handlers || handlers.kind !== "array") return;
+      const drop = new Set<number>();
+      handlers.items.forEach((h, hi) => {
+        const c = member(h, "command");
+        if (c?.kind === "scalar" && typeof c.value === "string" && isOwnmemHook(c.value)) drop.add(hi);
+      });
+      if (drop.size && drop.size === handlers.items.length) emptiedGroups.add(gi);
+      else inner.push(...removeChildren(handlers.items, drop, handlers.start, handlers.end));
+    });
+    if (emptiedGroups.size && emptiedGroups.size === groups.items.length) emptiedEvents.add(e);
+    else edits.push(...inner, ...removeChildren(groups.items, emptiedGroups, groups.start, groups.end));
+  });
+  const out = emptiedEvents.size && emptiedEvents.size === hooks.members.length
+    ? applyEdits(text, removeChildren(memberSpans(root), new Set([hooksIdx]), root.start, root.end))
+    : applyEdits(text, [...edits, ...removeChildren(memberSpans(hooks), emptiedEvents, hooks.start, hooks.end)]);
+  // Belt and braces: the edit must leave valid JSON without ownmem hooks; otherwise fall back to re-serializing.
+  try {
+    const parsed = JSON.parse(out.replace(/^\uFEFF/, "")) as HooksFile;
+    if (isDeepStrictEqual(parsed, semanticStrip(JSON.parse(text.replace(/^\uFEFF/, "")) as HooksFile))) return out;
+  } catch { /* fall through */ }
+  const indent = text.match(/^[ \t]+(?=")/m)?.[0] ?? (text.includes("\n") ? "  " : "");
+  return JSON.stringify(semanticStrip(JSON.parse(text.replace(/^\uFEFF/, "")) as HooksFile), null, indent) + (text.endsWith("\n") ? "\n" : "");
+}
+
+/** What `stripOwnmemHooksText` must produce, as data (only containers emptied by the removal are dropped). */
+function semanticStrip(h: HooksFile): HooksFile {
+  if (!h || typeof h !== "object" || Array.isArray(h) || !h.hooks || typeof h.hooks !== "object") return h;
+  const hooks: Record<string, HookEntry[]> = {};
+  let removedEvents = 0;
+  for (const [event, groups] of Object.entries(h.hooks)) {
+    if (!Array.isArray(groups)) { hooks[event] = groups; continue; }
+    const kept = groups.flatMap((g) => {
+      if (!g || !Array.isArray(g.hooks)) return [g];
+      const left = g.hooks.filter((x) => !isOwnmemHook(typeof x?.command === "string" ? x.command : ""));
+      return left.length === g.hooks.length ? [g] : left.length ? [{ ...g, hooks: left }] : [];
+    });
+    if (kept.length || !groups.length) hooks[event] = kept;
+    else removedEvents++;
+  }
+  const out: HooksFile = { ...h, hooks };
+  if (removedEvents && !Object.keys(hooks).length) delete out.hooks;
+  return out;
 }
 function escape(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\`]/g, "\\$&");
@@ -134,31 +210,112 @@ export function ignoredCodexHooksPath(configToml: string): string | null {
   return m ? m[1] : null;
 }
 
+type InstallRecord = { installedSha256: string; original: string | null; originalMode: number | null };
+type InstallManifest = { v: 1; files: Record<string, InstallRecord> };
+
+export const manifestPath = () => path.join(configDir(), "installs.json");
+const sha256 = (b: string | Buffer) => crypto.createHash("sha256").update(b).digest("hex");
+function loadManifest(): InstallManifest {
+  try {
+    const m = JSON.parse(fs.readFileSync(manifestPath(), "utf8")) as InstallManifest;
+    if (m && m.v === 1 && m.files) return m;
+  } catch { /* none yet */ }
+  return { v: 1, files: {} };
+}
+function saveManifest(m: InstallManifest) {
+  if (!Object.keys(m.files).length) fs.rmSync(manifestPath(), { force: true });
+  else writeFileAtomic(manifestPath(), JSON.stringify(m, null, 2) + "\n");
+}
+const readBytes = (f: string): Buffer | null => (fs.existsSync(f) ? fs.readFileSync(f) : null);
+/** Same hooks once ownmem's entries and empty containers are ignored (legacy-backup check only; no install hash there). */
+const sameJson = (a: string, b: string) => {
+  const norm = (t: string) => {
+    const raw = t.replace(/^\uFEFF/, "");
+    const h = stripOwnmemHooks(raw.trim() ? (JSON.parse(raw) as HooksFile) : {});
+    if (h.hooks && !Object.keys(h.hooks).length) delete h.hooks;
+    return h;
+  };
+  try { return isDeepStrictEqual(norm(a), norm(b)); } catch { return false; }
+};
+
+/**
+ * Write ownmem's version of `file` and remember how to undo it. `strip` removes ownmem's part from a text with a
+ * minimal edit (it's how the "original" is derived when the file already had ownmem content or was edited since).
+ */
+function installFile(m: InstallManifest, file: string, render: (current: string) => string, strip: (s: string) => string, json: boolean) {
+  const cur = readBytes(file);
+  const curText = cur ? cur.toString("utf8") : "";
+  const mode = fileMode(file, 0o644);
+  const rec = m.files[file];
+  const legacy = readBytes(backupPath(file));
+  let original: Buffer | null;
+  let originalMode: number | null = cur ? mode : null;
+  if (rec && cur && sha256(cur) === rec.installedSha256) {
+    // untouched since ownmem wrote it: keep the original from the first install
+    original = rec.original === null ? null : Buffer.from(rec.original, "base64");
+    originalMode = rec.originalMode;
+  } else if (!rec && legacy && cur && json && sameJson(strip(curText), legacy.toString("utf8"))) {
+    original = legacy; // 0.1.x install, untouched since: its backup is the exact original
+    originalMode = fileMode(backupPath(file), mode);
+  } else {
+    original = cur ? Buffer.from(strip(curText), "utf8") : null;
+  }
+  const out = render(curText);
+  writeFileAtomic(file, out, mode);
+  m.files[file] = { installedSha256: sha256(out), original: original ? original.toString("base64") : null, originalMode };
+  fs.rmSync(backupPath(file), { force: true });
+}
+
+/** Undo `installFile`: exact original bytes if untouched since install, otherwise a minimal edit. */
+function uninstallFile(m: InstallManifest, file: string, strip: (s: string) => string, json: boolean) {
+  const cur = readBytes(file);
+  const rec = m.files[file];
+  const legacy = readBytes(backupPath(file));
+  if (cur) {
+    const curText = cur.toString("utf8");
+    if (rec && sha256(cur) === rec.installedSha256) {
+      if (rec.original === null) fs.rmSync(file, { force: true });
+      else writeFileAtomic(file, Buffer.from(rec.original, "base64"), rec.originalMode ?? fileMode(file, 0o644));
+    } else if (!rec && legacy && json && sameJson(strip(curText), legacy.toString("utf8"))) {
+      writeFileAtomic(file, legacy, fileMode(backupPath(file), fileMode(file, 0o644)));
+    } else {
+      const out = strip(curText);
+      if (out !== curText) writeFileAtomic(file, out, fileMode(file, 0o644));
+    }
+  }
+  delete m.files[file];
+  fs.rmSync(backupPath(file), { force: true });
+}
+
 export function installTool(tool: Tool, p: { root: string; agent: string; cli?: string; home?: string }): ToolPaths {
   const paths = toolPaths(tool, p.home);
   const cmds = hookCommands(p.cli ?? cliCommand(), tool, p.agent);
-  const current = readJson(paths.hooks);
-  const hooksMode = fileMode(paths.hooks, 0o644);
-  backup(paths.hooks);
-  writeFileAtomic(paths.hooks, JSON.stringify(addOwnmemHooks(current, cmds, tool), null, 2) + "\n", hooksMode);
-  const text = fs.existsSync(paths.instructions) ? fs.readFileSync(paths.instructions, "utf8") : "";
-  writeFileAtomic(paths.instructions, upsertBlock(text, instructionsBlock(p.root, p.agent)), fileMode(paths.instructions, 0o644));
+  readJson(paths.hooks); // refuse invalid JSON before touching anything
+  const m = loadManifest();
+  installFile(m, paths.hooks, (cur) => JSON.stringify(addOwnmemHooks(parseHooks(paths.hooks, cur), cmds, tool), null, 2) + "\n", stripOwnmemHooksText, true);
+  installFile(m, paths.instructions, (cur) => upsertBlock(cur, instructionsBlock(p.root, p.agent)), removeBlock, false);
+  saveManifest(m);
   return paths;
 }
 
 export function uninstallTool(tool: Tool, home?: string): ToolPaths {
   const paths = toolPaths(tool, home);
-  if (fs.existsSync(paths.hooks)) {
-    const stripped = stripOwnmemHooks(readJson(paths.hooks));
-    if (stripped.hooks && !Object.keys(stripped.hooks).length) delete stripped.hooks;
-    // The backup has the pre-install permissions (also repairs files that ownmem 0.1.0 left at 0600).
-    const mode = fileMode(backupPath(paths.hooks), fileMode(paths.hooks, 0o644));
-    writeFileAtomic(paths.hooks, JSON.stringify(stripped, null, 2) + "\n", mode);
-    fs.rmSync(backupPath(paths.hooks), { force: true });
-  }
-  if (fs.existsSync(paths.instructions))
-    writeFileAtomic(paths.instructions, removeBlock(fs.readFileSync(paths.instructions, "utf8")), fileMode(paths.instructions, 0o644));
+  readJson(paths.hooks);
+  const m = loadManifest();
+  uninstallFile(m, paths.hooks, stripOwnmemHooksText, true);
+  uninstallFile(m, paths.instructions, removeBlock, false);
+  saveManifest(m);
   return paths;
+}
+
+function parseHooks(file: string, text: string): HooksFile {
+  const raw = text.replace(/^\uFEFF/, "");
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw) as HooksFile;
+  } catch {
+    throw new UserError(`${file} is not valid JSON; fix it first (nothing was changed).`);
+  }
 }
 
 // ---------- status: are the hooks configured, and (Codex) trusted? ----------

@@ -106,8 +106,31 @@ export function buildContext(o) {
     }
     // Hard cap, whatever the pieces above did (e.g. a very long header): the result is never over `max` bytes.
     if (enc(out) > max)
-        out = cutBytes(out, max - enc(cutNote)) + cutNote;
+        out = enc(cutNote) < max ? cutBytes(out, max - enc(cutNote)) + cutNote : cutBytes(out, max);
     return out;
+}
+/**
+ * Exactly what `ownmem context` (text) or the SessionStart hook (one JSON line) writes to stdout, guaranteed to be
+ * at most `maxBytes` bytes in total — trailing newline and JSON escaping included.
+ */
+export function renderContext(o, format) {
+    const max = o.maxBytes ?? DEFAULT_MAX_BYTES;
+    const enc = (s) => Buffer.byteLength(s);
+    if (format === "text") {
+        const ctx = buildContext({ ...o, maxBytes: max });
+        return ctx.endsWith("\n") ? ctx : cutBytes(ctx, max - 1) + "\n";
+    }
+    const wrap = (ctx) => JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } }) + "\n";
+    // JSON escaping (\n, \", control chars) makes the line longer than the bundle: shrink the bundle's budget until it fits.
+    let budget = max - enc(wrap(""));
+    for (let i = 0; i < 20 && budget > 0; i++) {
+        const line = wrap(buildContext({ ...o, maxBytes: budget }));
+        const over = enc(line) - max;
+        if (over <= 0)
+            return line;
+        budget -= Math.max(over, 16);
+    }
+    return wrap("");
 }
 export function readIfExists(p) {
     try {

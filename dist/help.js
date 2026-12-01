@@ -1,6 +1,6 @@
 /** `ownmem help`, `ownmem help <command>` and `ownmem <command> --help`. */
 import { DEFAULT_MAX_BYTES } from "./context.js";
-export const VERSION = "0.1.1";
+export const VERSION = "0.1.2";
 export const INSTALL_CMD = "npm install -g https://github.com/ownmem-ai/cli/archive/refs/heads/main.tar.gz";
 export const COMMANDS = {
     login: {
@@ -88,7 +88,9 @@ export const COMMANDS = {
     },
     uninstall: {
         usage: ["ownmem uninstall claude|codex|all"],
-        summary: "Remove the ownmem hooks and instructions (other hooks stay, original file permissions are restored). Memories are kept.",
+        summary: "Remove the ownmem hooks and instructions. A file you haven't touched since install gets its exact original bytes\n" +
+            "and permissions back (or is deleted if ownmem created it); a file you edited since keeps your edits and\n" +
+            "formatting, only the ownmem entries are cut out. Memories are kept.",
         examples: ["ownmem uninstall codex", "ownmem uninstall all"],
     },
     hook: {
@@ -99,6 +101,7 @@ export const COMMANDS = {
             ["--agent ID", "agent folder under devices/"],
             ["--tool T", "which tool runs the hook (informational)"],
             ["--timeout SECONDS", "give up on the network sync after this long (default 25)"],
+            ["--max-bytes N", `cap for the whole JSON line session-start prints (default ${DEFAULT_MAX_BYTES})`],
         ],
         examples: ["ownmem hook session-start --agent claude-macbook-a7k2"],
     },

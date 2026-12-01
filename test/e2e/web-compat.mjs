@@ -118,11 +118,13 @@ try {
 
   step("cli: install codex → next step tells the user to trust the hooks in /hooks; status shows NOT TRUSTED; modes kept");
   const codexHooks = path.join(work, "m1", "home", ".codex", "hooks.json");
-  write(codexHooks, JSON.stringify({ hooks: {} }, null, 2) + "\n");
+  const codexOriginal = '{"hooks":{},"note":"compact, no trailing newline"}';
+  write(codexHooks, codexOriginal);
   fs.chmodSync(codexHooks, 0o644);
   const instCodex = cli("m1", ["install", "codex", "--agent-id", "codex-m1-e2e1"]);
   console.log(instCodex.trim());
   assert.match(instCodex, /Type \/hooks, review the two ownmem hooks/);
+  assert.equal(instCodex.split("\n").find((l) => l.trim()), "⚠️  Installed — waiting for you to trust the hooks in Codex (/hooks)");
   assert.equal(fs.statSync(codexHooks).mode & 0o777, 0o644);
   const status = cli("m1", ["status"]);
   console.log(status.trim());
@@ -130,9 +132,9 @@ try {
   assert.match(status, /Claude Code\s+hooks in .*settings\.json \(agent claude-m1-e2e1\)/);
   assert.match(status, /trust: NOT TRUSTED \(SessionStart: untrusted, Stop: untrusted\)/);
   assert.match(cli("m1", ["install", "codex", "--help"]), /Usage: ownmem install/);
-  assert.ok(Buffer.byteLength(cli("m1", ["context", "--max-bytes", "1000"])) <= 1001, "context cap holds (+ newline)");
+  assert.ok(Buffer.byteLength(cli("m1", ["context", "--max-bytes", "1000"])) <= 1000, "context cap holds (final newline included)");
   cli("m1", ["uninstall", "codex"]);
-  assert.deepEqual(JSON.parse(read(codexHooks)), {}, "ownmem hooks removed");
+  assert.equal(read(codexHooks), codexOriginal, "untouched hooks.json restored byte for byte");
   assert.equal(fs.statSync(codexHooks).mode & 0o777, 0o644, "uninstall keeps 0644");
   assert.equal(fs.existsSync(codexHooks + ".ownmem-backup"), false, "backup removed");
   console.log("  ✓ codex install/status/uninstall");
@@ -224,7 +226,9 @@ try {
 
   step("uninstall restores the temp HOME config");
   cli("m1", ["uninstall", "claude"]);
-  assert.equal(JSON.stringify(JSON.parse(read(path.join(work, "m1", "home", ".claude", "settings.json")))), "{}");
+  // ownmem created settings.json + CLAUDE.md in this temp HOME and nobody edited them: uninstall deletes them again
+  assert.equal(fs.existsSync(path.join(work, "m1", "home", ".claude", "settings.json")), false, "settings.json created by ownmem removed");
+  assert.equal(fs.existsSync(path.join(work, "m1", "home", ".claude", "CLAUDE.md")), false, "CLAUDE.md created by ownmem removed");
   console.log("\nALL E2E CHECKS PASSED");
 } catch (e) {
   failed = true;

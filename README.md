@@ -15,7 +15,7 @@ npm install -g https://github.com/ownmem-ai/cli/archive/refs/heads/main.tar.gz
 ownmem login                            # approve this computer in your browser (type the 6-digit code)
 #   or: ownmem login --passphrase         # email + vault passphrase (keys derived locally)
 ownmem install claude                   # and/or: ownmem install codex
-ownmem status                           # logged in? unlocked? last sync, hooks per tool, Codex trust
+ownmem status                           # ✅/⚠️ checklist: logged in, unlocked, last sync, hooks per tool, Codex trust
 ```
 
 **Codex: trust the hooks.** Codex doesn't run new hooks until you trust them, so after `ownmem install codex` your
@@ -72,16 +72,19 @@ renewed silently: when it expires (30 days unused), run `ownmem login` again.
 | `ownmem sync` / `pull` / `push` | merge local edits with the cloud (`--quiet`, `--json`) |
 | `ownmem context [--agent ID] [--max-bytes N]` | print the resident bundle: rules, shared resident, agent resident, file index |
 | `ownmem install claude\|codex [--agent-id ID]` | SessionStart (sync + context) and Stop (sync) hooks, standing instructions in `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`, agent folder |
-| `ownmem uninstall claude\|codex\|all` | remove hooks and instructions (memories stay) |
-| `ownmem status [--json]` | logged in?, key unlocked?, local folder, last sync, hooks configured per tool, and whether Codex trusts them |
+| `ownmem uninstall claude\|codex\|all` | remove hooks and instructions (memories stay); untouched files get their exact original bytes back |
+| `ownmem status [--json]` | ✅/⚠️ checklist: logged in?, key unlocked?, local folder, last sync, hooks configured per tool, and whether Codex trusts them |
 | `ownmem lock` / `unlock` / `logout` | remove the key from this machine / put it back / forget this machine. After `lock`, passphrase accounts run `ownmem unlock`; accounts without a passphrase run `ownmem login` and approve in the browser |
 | `ownmem <command> --help` | usage, options and examples for any command (also `ownmem help <command>`) |
 
 Hooks never block your agent: if the network is down the session starts with the local copy and a note.
 Codex hooks go in `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), where Codex discovers user hooks; a
-`[core] hooksPath` entry in `config.toml` is not a Codex setting and is ignored. Install and uninstall keep each
-file's permissions, and uninstall deletes the `hooks.json.ownmem-backup` it made. The session bundle is capped at
-9,000 bytes by default (under Claude Code's 10,000-character limit for hook context).
+`[core] hooksPath` entry in `config.toml` is not a Codex setting and is ignored. Install records the sha256 of what it
+wrote plus each file's original bytes and permissions (`~/.config/ownmem/installs.json`): if the file is unchanged
+when you uninstall, the original comes back byte for byte (or the file is deleted if ownmem created it); if you
+edited it since, only the ownmem entries are cut out and your formatting and permissions stay. The session bundle
+is capped at 9,000 bytes by default (under Claude Code's 10,000-character limit for hook context); the cap counts
+every byte written to stdout, including the final newline and, for the hook, the JSON wrapper.
 
 **Google sign-in accounts:** log in with your account email and your **vault passphrase** (the one you set on
 first sign-in at ownmem.ai/chat/welcome), not your Google password. If you never created a vault, open

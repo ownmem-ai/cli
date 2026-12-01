@@ -10,12 +10,13 @@ import { scanDisk } from "./localfs.js";
 import { encodeQR } from "qr";
 import { spawn } from "node:child_process";
 import { runSync, formatResult } from "./sync.js";
-import { buildContext, DEFAULT_MAX_BYTES } from "./context.js";
+import { renderContext, DEFAULT_MAX_BYTES } from "./context.js";
 import { installTool, uninstallTool, isTool, seedAgentFolder, toolStatus, nextSteps, TOOLS } from "./install.js";
 import { deleteSecrets, loadSecrets, storeKind } from "./secrets.js";
 import { clearState, configDir, defaultRoot, DEFAULT_SERVER, loadState, requireState, saveState, shortHost, UserError } from "./state.js";
 import { deviceFolder } from "./core/layout.js";
 import { randomBytes, toHex } from "./core/crypto.js";
+import { HttpError } from "./api.js";
 async function main(argv) {
     const [cmd, ...rest] = argv;
     if (cmd === "help" || cmd === "--help" || cmd === "-h" || cmd === undefined) {
@@ -123,7 +124,7 @@ async function main(argv) {
                 if (values.json)
                     console.log(JSON.stringify({ version: VERSION, loggedIn: false, tools }, null, 2));
                 else
-                    console.log(["ownmem " + VERSION, "Logged in:    no — run: ownmem login", "", ...formatTools(tools)].join("\n"));
+                    console.log(["ownmem " + VERSION, `${WARN} Logged in:    no — run: ownmem login`, "", ...formatTools(tools)].join("\n"));
                 return 1;
             }
             const unlocked = Boolean(await loadSecrets(s.server, s.email).catch(() => null));
@@ -141,21 +142,40 @@ async function main(argv) {
                 return 0;
             }
             const ago = s.lastSyncAt ? ` (${timeAgo(Date.now() - s.lastSyncAt)})` : "";
+            const checks = [
+                [true, `Logged in:    yes — ${s.email} on ${s.server}`],
+                [unlocked, `Key:          ${unlocked ? `unlocked (${storeKind()})` : `LOCKED — ${unlockHint(s)}`}`],
+                [true, `Local folder: ${folder} (${memoryFiles} memory file(s))`],
+                [Boolean(s.lastSyncAt), `Last sync:    ${s.lastSyncAt ? new Date(s.lastSyncAt).toISOString() + ago : "never — run: ownmem sync"} — vault version ${s.baseVersion}`],
+            ];
+            const toolLines = formatTools(tools);
+            const issues = checks.filter(([ok]) => !ok).length + tools.filter(toolNeedsAttention).length;
             console.log([
                 `ownmem ${VERSION}`,
-                `Logged in:    yes — ${s.email} on ${s.server}`,
-                `Key:          ${unlocked ? `unlocked (${storeKind()})` : `LOCKED — ${unlockHint(s)}`}`,
-                `Local folder: ${folder} (${memoryFiles} memory file(s))`,
-                `Last sync:    ${s.lastSyncAt ? new Date(s.lastSyncAt).toISOString() + ago : "never"} — vault version ${s.baseVersion}`,
+                ...checks.map(([ok, l]) => `${ok ? OK : WARN} ${l}`),
                 "",
-                ...formatTools(tools),
+                ...toolLines,
+                "",
+                issues ? `${WARN} ${issues} item(s) need attention (see above).` : `${OK} All set.`,
             ].join("\n"));
             return 0;
         }
         case "sync":
         case "pull":
         case "push": {
-            const r = await runSync(cmd);
+            const r = await runSync(cmd).catch((e) => {
+                if (!isNetworkError(e))
+                    throw e;
+                const s = loadState();
+                const host = s ? new URL(s.server).host : "ownmem.ai";
+                throw new UserError([
+                    `couldn't reach ${host}, so nothing was ${cmd === "pull" ? "downloaded" : "synced"}.`,
+                    "Your local files are safe: nothing was changed or lost, and your edits will upload on the next successful sync.",
+                    `Retry later (ownmem ${cmd}). If you're behind a proxy or VPN, check that Node can reach ${host}`,
+                    "(Node's fetch ignores HTTPS_PROXY unless NODE_USE_ENV_PROXY=1 is set, Node ≥ 22.21 / 24.5).",
+                    `Details: ${e.message}`,
+                ].join("\n"));
+            });
             if (values.json)
                 console.log(JSON.stringify(r, null, 2));
             else if (!values.quiet)
@@ -168,7 +188,8 @@ async function main(argv) {
         case "context": {
             const s = requireState();
             const agent = values.agent ?? process.env.OWNMEM_AGENT ?? soleAgent(s.agents);
-            console.log(buildContext({ root: s.root, agent, maxBytes: maxBytes(values["max-bytes"]), lastSyncAt: s.lastSyncAt, version: s.baseVersion }));
+            // write, not console.log: the cap covers every byte on stdout, including the final newline
+            process.stdout.write(renderContext({ root: s.root, agent, maxBytes: maxBytes(values["max-bytes"]), lastSyncAt: s.lastSyncAt, version: s.baseVersion }, "text"));
             return 0;
         }
         case "install": {
@@ -183,6 +204,8 @@ async function main(argv) {
             s.agents[tool] = { tool, folder: agent, installedAt: s.agents[tool]?.installedAt ?? Date.now() };
             saveState(s);
             const p = installTool(tool, { root: s.root, agent });
+            const st = toolStatus(tool);
+            console.log(`\n${installHeadline(st)}\n`);
             console.log(`Installed for ${p.label} as agent ${agent}.`);
             console.log(`  hooks:        ${p.hooks} (SessionStart: sync + context; Stop: sync)`);
             console.log(`  instructions: ${p.instructions}`);
@@ -192,12 +215,13 @@ async function main(argv) {
                 console.log(formatResult(r, "sync"));
             }
             catch (e) {
-                console.log(`  (sync after install failed: ${e.message}; the next session will retry)`);
+                console.log(`  (sync after install failed: ${isNetworkError(e) ? `couldn't reach ${s.server}` : e.message}; your files are safe and the next session will retry)`);
             }
-            const st = toolStatus(tool);
             for (const w of st.warnings)
                 console.log(`  note: ${w}`);
             console.log(`\nNext step:\n${nextSteps(st).map((l) => `  ${l}`).join("\n")}`);
+            if (st.tool === "codex" && !st.trusted)
+                console.log(`\n${installHeadline(st)}`);
             return 0;
         }
         case "uninstall": {
@@ -241,28 +265,43 @@ function timeAgo(ms) {
     const h = Math.round(m / 60);
     return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 }
+const OK = "✅";
+const WARN = "⚠️ ";
+const NONE = "– ";
+/** Installed but not working yet: hooks missing, Codex hooks not trusted, or a warning (e.g. hooks turned off). */
+const toolNeedsAttention = (t) => t.hooks.length > 0 && (!t.configured || t.trusted === false || t.warnings.length > 0);
+/** The one line install leads with: what state the agent is in right now. */
+function installHeadline(st) {
+    if (st.tool === "codex" && !st.trusted)
+        return `${WARN} Installed — waiting for you to trust the hooks in Codex (/hooks)`;
+    if (st.tool === "codex")
+        return `${OK} Installed — hooks trusted; start a new Codex session`;
+    return `${OK} Installed — start a new Claude Code session`;
+}
 function formatTools(tools) {
     const out = ["Agent hooks:"];
+    const pad = "".padEnd(15);
     for (const t of tools) {
         if (!t.hooks.length) {
-            out.push(`  ${t.label.padEnd(12)} not installed (ownmem install ${t.tool})`);
+            out.push(`${NONE} ${t.label.padEnd(12)} not installed (ownmem install ${t.tool})`);
             continue;
         }
         const agents = [...new Set(t.hooks.map((h) => h.agent).filter(Boolean))].join(", ");
         const missing = ["SessionStart", "Stop"].filter((e) => !t.hooks.some((h) => h.event === e));
-        out.push(`  ${t.label.padEnd(12)} hooks in ${t.hooksFile}${agents ? ` (agent ${agents})` : ""}${missing.length ? ` — missing ${missing.join(", ")}; re-run: ownmem install ${t.tool}` : ""}`);
+        out.push(`${toolNeedsAttention(t) ? WARN : OK} ${t.label.padEnd(12)} hooks in ${t.hooksFile}${agents ? ` (agent ${agents})` : ""}${missing.length ? ` — missing ${missing.join(", ")}; re-run: ownmem install ${t.tool}` : ""}`);
         if (t.tool === "codex") {
             const by = t.hooks.map((h) => `${h.event}: ${h.trust}`).join(", ");
-            out.push(`  ${"".padEnd(12)} trust: ${t.trusted ? "trusted" : "NOT TRUSTED"} (${by})`);
+            out.push(`${pad}trust: ${t.trusted ? "trusted" : "NOT TRUSTED"} (${by})`);
         }
         for (const w of t.warnings)
-            out.push(`  ${"".padEnd(12)} note: ${w}`);
+            out.push(`${pad}note: ${w}`);
         if (!missing.length)
             for (const l of nextSteps(t))
-                out.push(`  ${"".padEnd(12)} ${l}`);
+                out.push(`${pad}${l}`);
     }
     return out;
 }
+const isNetworkError = (e) => e instanceof HttpError && e.status === 0;
 function soleAgent(agents) {
     const list = Object.values(agents);
     return list.length === 1 ? list[0].folder : undefined;
@@ -298,9 +337,9 @@ async function hook(kind, values) {
         const s = loadState();
         if (!s)
             return 0;
-        const ctx = buildContext({ root: s.root, agent, lastSyncAt: s.lastSyncAt, version: s.baseVersion, offline: syncError });
-        // Claude Code and Codex both read hookSpecificOutput.additionalContext on SessionStart.
-        process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } }) + "\n");
+        const cap = typeof values["max-bytes"] === "string" ? maxBytes(values["max-bytes"]) : DEFAULT_MAX_BYTES;
+        // Claude Code and Codex both read hookSpecificOutput.additionalContext on SessionStart; the whole JSON line is capped.
+        process.stdout.write(renderContext({ root: s.root, agent, maxBytes: cap, lastSyncAt: s.lastSyncAt, version: s.baseVersion, offline: syncError }, "hook"));
     }
     catch (e) {
         process.stderr.write(`ownmem: context unavailable: ${e.message}\n`);
@@ -311,6 +350,10 @@ main(process.argv.slice(2)).then((code) => process.exit(code), (e) => {
     if (e instanceof UserError) {
         process.stderr.write(`ownmem: ${e.message}\n`);
         process.exit(e.exitCode);
+    }
+    if (isNetworkError(e)) {
+        process.stderr.write(`ownmem: couldn't reach the ownmem server. Nothing on this machine was changed; check your connection or proxy and retry.\nDetails: ${e.message}\n`);
+        process.exit(1);
     }
     process.stderr.write(`ownmem: ${e?.message ?? e}\n`);
     if (process.env.OWNMEM_DEBUG)
