@@ -1,6 +1,12 @@
 # ownmem CLI — nest mode
 
-One end-to-end encrypted memory for every coding agent. `ownmem` syncs your [ownmem](https://ownmem.ai) vault to a
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](https://nodejs.org)
+[![Works with Claude Code and Codex](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex-555.svg)](https://ownmem.ai/docs/nest-mode)
+
+**Shared memory for Claude Code and Codex: one end-to-end encrypted vault, synced to a local Markdown folder and loaded by session hooks.** Website: [ownmem.ai](https://ownmem.ai/?ref=gh-cli)
+
+One end-to-end encrypted memory for every coding agent. `ownmem` syncs your [ownmem](https://ownmem.ai/?ref=gh-cli) vault to a
 plain Markdown folder (`~/ownmem/memories`) and wires Claude Code and Codex CLI hooks so every session starts with
 your rules and resident memory, and everything an agent writes is encrypted on your machine and synced to all
 your other machines and to the ownmem web app. No git, no server that can read your notes.
