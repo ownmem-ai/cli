@@ -1,7 +1,8 @@
 /** `ownmem help`, `ownmem help <command>` and `ownmem <command> --help`. */
 import { DEFAULT_MAX_BYTES } from "./context.js";
 
-export const VERSION = "0.1.3";
+export { VERSION } from "./version.js";
+import { VERSION } from "./version.js";
 export const INSTALL_CMD = "npm install -g @ownmem/cli";
 
 type CommandHelp = { usage: string[]; summary: string; options?: [string, string][]; examples?: string[]; notes?: string[] };
@@ -105,6 +106,21 @@ export const COMMANDS: Record<string, CommandHelp> = {
       "formatting, only the ownmem entries are cut out. Memories are kept.",
     examples: ["ownmem uninstall codex", "ownmem uninstall all"],
   },
+  update: {
+    usage: ["ownmem update [--check]", "ownmem upgrade [--check]"],
+    summary:
+      "Update the CLI to the latest version on npm: runs `npm install -g @ownmem/cli@<latest>` for the npm\n" +
+      "installation this ownmem runs from, and shows old → new version. Nothing else is run. If npm's global folder\n" +
+      "isn't writable, or ownmem came from npx / pnpm / yarn / bun / a source checkout, it prints the command to run\n" +
+      "instead. ownmem never updates itself on its own: interactive commands print a one-line notice (at most one\n" +
+      "anonymous check of registry.npmjs.org per day; never inside hooks).",
+    options: [["--check", "only check whether a newer version exists"]],
+    examples: ["ownmem update", "ownmem update --check", "npm install -g @ownmem/cli@latest   # same thing, by hand"],
+    notes: [
+      "Turn the daily check off with OWNMEM_NO_UPDATE_CHECK=1 (it is also off in CI).",
+      "Codex: if `ownmem status` says the hooks aren't trusted after an update, trust them again in Codex (/hooks).",
+    ],
+  },
   hook: {
     usage: ["ownmem hook session-start|stop --agent ID [--tool claude|codex] [--timeout SECONDS]"],
     summary:
@@ -147,6 +163,7 @@ ${line("status", "logged in? unlocked? folder, last sync, hooks per tool (and Co
 ${line("lock", "remove the vault key from this machine (files stay)")}
 ${line("unlock", "put the key back (passphrase accounts; others: ownmem login)")}
 ${line("logout", "lock + forget this machine's sync state (files stay)")}
+${line("update", "update the CLI to the latest version (alias: upgrade)")}
 
 Sync (local folder ⇄ encrypted vault)
 ${line("sync", "pull + merge + push")}
@@ -165,6 +182,7 @@ Quick start
   ownmem install claude      # and/or: ownmem install codex  (then trust the hooks in Codex: /hooks)
   ownmem status
 
-Environment: OWNMEM_DIR (folder), OWNMEM_CONFIG_DIR, OWNMEM_SECRET_STORE=file (no OS keychain; 0600 file).
+Environment: OWNMEM_DIR (folder), OWNMEM_CONFIG_DIR, OWNMEM_SECRET_STORE=file (no OS keychain; 0600 file),
+             OWNMEM_NO_UPDATE_CHECK=1 (no daily "new version" check).
 Docs: https://ownmem.ai/docs/nest-mode`;
 }

@@ -11,7 +11,7 @@ plain Markdown folder (`~/ownmem/memories`) and wires Claude Code and Codex CLI 
 your rules and resident memory, and everything an agent writes is encrypted on your machine and synced to all
 your other machines and to the ownmem web app. No git, no server that can read your notes.
 
-Install from npm (Node ≥ 20). Run the same command again to update:
+Install from npm (Node ≥ 20):
 
 ```bash
 npm install -g @ownmem/cli
@@ -28,6 +28,11 @@ ownmem status                           # ✅/⚠️ checklist: logged in, unloc
 memory isn't loaded yet: open Codex (`codex`), type `/hooks`, review the two ownmem hooks (SessionStart and Stop)
 and trust them, then start a new session. `ownmem status` shows `trust: trusted` once that's done. (Codex desktop app:
 Settings → Hooks.) Claude Code has no such step: start a new session after `ownmem install claude`.
+
+**Update:** `ownmem update` (or `npm install -g @ownmem/cli@latest`). ownmem never updates itself; at most once a
+day, interactive commands (not the hooks) ask the public npm registry anonymously for the latest version and print a
+one-line notice when there's a newer one. Off with `OWNMEM_NO_UPDATE_CHECK=1` (and in CI). If you reinstall ownmem
+somewhere else, re-run `ownmem install codex` and re-trust the hooks in Codex (`/hooks`).
 
 Every command has help: `ownmem <command> --help` or `ownmem help <command>`.
 
@@ -87,6 +92,7 @@ renewed silently: when it expires (30 days unused), run `ownmem login` again.
 | `ownmem uninstall claude\|codex\|all` | remove hooks and instructions (memories stay); untouched files get their exact original bytes back |
 | `ownmem status [--json]` | ✅/⚠️ checklist: logged in?, key unlocked?, local folder, last sync, hooks configured per tool, and whether Codex trusts them |
 | `ownmem lock` / `unlock` / `logout` | remove the key from this machine / put it back / forget this machine. After `lock`, passphrase accounts run `ownmem unlock`; accounts without a passphrase run `ownmem login` and approve in the browser |
+| `ownmem update [--check]` | update to the latest npm version (`npm install -g @ownmem/cli@<latest>` for this installation; alias `upgrade`). Prints the command instead for npx / pnpm / yarn / bun / source checkouts or a root-owned npm folder |
 | `ownmem <command> --help` | usage, options and examples for any command (also `ownmem help <command>`) |
 
 Hooks never block your agent: if the network is down the session starts with the local copy and a note.

@@ -10,6 +10,7 @@
  * Only ciphertext, the authKey and metadata ever cross this boundary.
  */
 import type { KdfParams } from "./core/crypto.js";
+import { VERSION } from "./version.js";
 
 export class AuthError extends Error {
   constructor(msg = "Not signed in.") { super(msg); this.name = "AuthError"; }
@@ -24,13 +25,38 @@ export class HttpError extends Error {
   constructor(public status: number, msg: string, public code?: string) { super(msg); this.name = "HttpError"; }
 }
 
+/**
+ * The server refuses this CLI version (HTTP 426 + `x-ownmem-min-cli`). Single-line message: in a hook it ends up in
+ * the "sync failed" note of the session context, so the agent can tell the user what to run.
+ */
+export class CliTooOldError extends HttpError {
+  constructor(public minVersion: string | null) {
+    super(426, `This ownmem CLI (${VERSION}) is too old for the server${minVersion ? ` (needs ${minVersion} or newer)` : ""}. Update it: ownmem update (or: npm install -g @ownmem/cli@latest).`, "cli_too_old");
+    this.name = "CliTooOldError";
+  }
+}
+
+/** Minimum version from a 426 answer: the `x-ownmem-min-cli` header, else `minVersion` in the JSON body. */
+export async function minCliVersion(r: Response): Promise<string | null> {
+  const ok = (v: unknown) => typeof v === "string" && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(v) ? v : null;
+  const h = ok(r.headers.get("x-ownmem-min-cli"));
+  if (h) return h;
+  try {
+    const j = (await r.clone().json()) as { minVersion?: unknown; error?: { minVersion?: unknown } };
+    return ok(j.error?.minVersion) ?? ok(j.minVersion);
+  } catch {
+    return null;
+  }
+}
+
 export type CloudMeta = {
   version: number; sizeBytes: number; quotaBytes: number; tier?: string;
   wrappedDek: string; kdfSalt: string; kdfParams: KdfParams;
 };
 export type UploadResult = { version: number; sizeBytes: number; quotaBytes: number; etag?: string };
 
-const UA = "ownmem-cli/0.1";
+/** Full version in the user agent and its own header, so the server can ask for an update (see CliTooOldError). */
+const UA = `ownmem-cli/${VERSION}`;
 
 /** Minimal cookie jar: name → value, enough for Better Auth's session cookies. */
 export function applySetCookies(jar: Record<string, string>, setCookies: string[]): Record<string, string> {
@@ -63,7 +89,7 @@ export class VaultClient {
   }
 
   private async req(p: string, init: RequestInit = {}): Promise<Response> {
-    const headers = { "user-agent": UA, ...this.cookieHeader(), ...(init.headers as Record<string, string> | undefined) };
+    const headers = { "user-agent": UA, "x-ownmem-cli-version": VERSION, ...this.cookieHeader(), ...(init.headers as Record<string, string> | undefined) };
     let r: Response;
     try {
       r = await fetch(this.url(p), { ...init, headers, redirect: "manual", signal: AbortSignal.timeout(this.timeoutMs) });
@@ -74,6 +100,7 @@ export class VaultClient {
     }
     const sc = typeof r.headers.getSetCookie === "function" ? r.headers.getSetCookie() : [];
     if (sc.length) this.cookies = applySetCookies(this.cookies, sc);
+    if (r.status === 426) throw new CliTooOldError(await minCliVersion(r));
     return r;
   }
 

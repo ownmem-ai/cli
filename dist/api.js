@@ -1,3 +1,4 @@
+import { VERSION } from "./version.js";
 export class AuthError extends Error {
     constructor(msg = "Not signed in.") { super(msg); this.name = "AuthError"; }
 }
@@ -29,7 +30,34 @@ export class HttpError extends Error {
         this.name = "HttpError";
     }
 }
-const UA = "ownmem-cli/0.1";
+/**
+ * The server refuses this CLI version (HTTP 426 + `x-ownmem-min-cli`). Single-line message: in a hook it ends up in
+ * the "sync failed" note of the session context, so the agent can tell the user what to run.
+ */
+export class CliTooOldError extends HttpError {
+    minVersion;
+    constructor(minVersion) {
+        super(426, `This ownmem CLI (${VERSION}) is too old for the server${minVersion ? ` (needs ${minVersion} or newer)` : ""}. Update it: ownmem update (or: npm install -g @ownmem/cli@latest).`, "cli_too_old");
+        this.minVersion = minVersion;
+        this.name = "CliTooOldError";
+    }
+}
+/** Minimum version from a 426 answer: the `x-ownmem-min-cli` header, else `minVersion` in the JSON body. */
+export async function minCliVersion(r) {
+    const ok = (v) => typeof v === "string" && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(v) ? v : null;
+    const h = ok(r.headers.get("x-ownmem-min-cli"));
+    if (h)
+        return h;
+    try {
+        const j = (await r.clone().json());
+        return ok(j.error?.minVersion) ?? ok(j.minVersion);
+    }
+    catch {
+        return null;
+    }
+}
+/** Full version in the user agent and its own header, so the server can ask for an update (see CliTooOldError). */
+const UA = `ownmem-cli/${VERSION}`;
 /** Minimal cookie jar: name → value, enough for Better Auth's session cookies. */
 export function applySetCookies(jar, setCookies) {
     const out = { ...jar };
@@ -64,7 +92,7 @@ export class VaultClient {
         return c ? { cookie: c } : {};
     }
     async req(p, init = {}) {
-        const headers = { "user-agent": UA, ...this.cookieHeader(), ...init.headers };
+        const headers = { "user-agent": UA, "x-ownmem-cli-version": VERSION, ...this.cookieHeader(), ...init.headers };
         let r;
         try {
             r = await fetch(this.url(p), { ...init, headers, redirect: "manual", signal: AbortSignal.timeout(this.timeoutMs) });
@@ -77,6 +105,8 @@ export class VaultClient {
         const sc = typeof r.headers.getSetCookie === "function" ? r.headers.getSetCookie() : [];
         if (sc.length)
             this.cookies = applySetCookies(this.cookies, sc);
+        if (r.status === 426)
+            throw new CliTooOldError(await minCliVersion(r));
         return r;
     }
     static async err(r) {

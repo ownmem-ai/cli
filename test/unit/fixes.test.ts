@@ -42,8 +42,8 @@ function run(args: string[], env: Record<string, string> = {}): { code: number; 
 }
 
 describe("1. help for every subcommand", () => {
-  it("has all 12 subcommands", () => {
-    expect(COMMAND_NAMES.sort()).toEqual(["context", "hook", "install", "lock", "login", "logout", "pull", "push", "status", "sync", "uninstall", "unlock"]);
+  it("has all 13 subcommands", () => {
+    expect(COMMAND_NAMES.sort()).toEqual(["context", "hook", "install", "lock", "login", "logout", "pull", "push", "status", "sync", "uninstall", "unlock", "update"]);
   });
   it.each(COMMAND_NAMES)("ownmem %s --help / -h / help <cmd> print usage, options and examples", (cmd) => {
     for (const args of [[cmd, "--help"], [cmd, "-h"], ["help", cmd]]) {

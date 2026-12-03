@@ -17,10 +17,13 @@ import { clearState, configDir, defaultRoot, DEFAULT_SERVER, loadState, requireS
 import { deviceFolder } from "./core/layout.js";
 import { randomBytes, toHex } from "./core/crypto.js";
 import { HttpError } from "./api.js";
+import { afterCommand, runUpdate, statusUpdateInfo } from "./update.js";
 async function main(argv) {
-    const [cmd, ...rest] = argv;
+    const [cmd0, ...rest] = argv;
+    const cmd = cmd0 === "upgrade" ? "update" : cmd0;
     if (cmd === "help" || cmd === "--help" || cmd === "-h" || cmd === undefined) {
-        const topic = cmd === "help" ? rest.find((a) => !a.startsWith("-")) : undefined;
+        const t = cmd === "help" ? rest.find((a) => !a.startsWith("-")) : undefined;
+        const topic = t === "upgrade" ? "update" : t;
         if (topic && !COMMANDS[topic])
             throw new UserError(`Unknown command "${topic}". Run: ownmem help`);
         console.log(topic ? commandHelp(topic) : mainHelp());
@@ -41,6 +44,7 @@ async function main(argv) {
             passphrase: { type: "boolean" },
             "no-browser": { type: "boolean" },
             quiet: { type: "boolean", short: "q" },
+            check: { type: "boolean" },
             json: { type: "boolean" },
             agent: { type: "string" },
             "agent-id": { type: "string" },
@@ -118,21 +122,27 @@ async function main(argv) {
             console.log(`Logged out. Your files in ${s?.root ?? defaultRoot()} were kept; delete them yourself if you want.`);
             return 0;
         }
+        case "update":
+            return runUpdate({ check: Boolean(values.check) });
         case "status": {
             const s = loadState();
             const tools = TOOLS.map((t) => toolStatus(t));
+            const upd = await statusUpdateInfo();
+            const versionCheck = [!upd.updateAvailable, `Version:      ${VERSION}${upd.updateAvailable ? ` — ${upd.latest} is available. Run: ownmem update`
+                    : upd.disabled ? " (update check off)" : upd.checked ? " (latest)" : " (couldn't check for updates)"}`];
+            const versionJson = { version: VERSION, latestVersion: upd.latest, updateAvailable: upd.updateAvailable };
             if (!s) {
                 if (values.json)
-                    console.log(JSON.stringify({ version: VERSION, loggedIn: false, tools }, null, 2));
+                    console.log(JSON.stringify({ ...versionJson, loggedIn: false, tools }, null, 2));
                 else
-                    console.log(["ownmem " + VERSION, `${WARN} Logged in:    no — run: ownmem login`, "", ...formatTools(tools)].join("\n"));
+                    console.log([`ownmem ${VERSION}`, `${versionCheck[0] ? OK : WARN} ${versionCheck[1]}`, `${WARN} Logged in:    no — run: ownmem login`, "", ...formatTools(tools)].join("\n"));
                 return 1;
             }
             const unlocked = Boolean(await loadSecrets(s.server, s.email).catch(() => null));
             const folder = path.join(s.root, "memories");
             const memoryFiles = scanDisk(s.root).files.size;
             const out = {
-                version: VERSION, loggedIn: true, account: s.email, server: s.server, unlocked, keyStore: storeKind(),
+                ...versionJson, loggedIn: true, account: s.email, server: s.server, unlocked, keyStore: storeKind(),
                 passphrase: hasPassphrase(s), folder, memoryFiles, vaultVersion: s.baseVersion,
                 lastSync: s.lastSyncAt ? new Date(s.lastSyncAt).toISOString() : null,
                 device: s.device, agents: s.agents, config: configDir(),
@@ -144,6 +154,7 @@ async function main(argv) {
             }
             const ago = s.lastSyncAt ? ` (${timeAgo(Date.now() - s.lastSyncAt)})` : "";
             const checks = [
+                versionCheck,
                 [true, `Logged in:    yes — ${s.email} on ${s.server}`],
                 [unlocked, `Key:          ${unlocked ? `unlocked (${storeKind()})` : `LOCKED — ${unlockHint(s)}`}`],
                 [true, `Local folder: ${folder} (${memoryFiles} memory file(s))`],
@@ -347,7 +358,16 @@ async function hook(kind, values) {
     }
     return 0;
 }
-main(process.argv.slice(2)).then((code) => process.exit(code), (e) => {
+const argv = process.argv.slice(2);
+main(argv).then((code) => {
+    // "a new version is available" (stderr, interactive commands only — never in hooks or context output)
+    const c = argv[0] === undefined || argv[0] === "--help" || argv[0] === "-h" ? "help" : argv[0];
+    try {
+        afterCommand(c, { quiet: argv.includes("--quiet") || argv.includes("-q") });
+    }
+    catch { /* never fail a command over this */ }
+    process.exit(code);
+}, (e) => {
     if (e instanceof UserError) {
         process.stderr.write(`ownmem: ${e.message}\n`);
         process.exit(e.exitCode);
