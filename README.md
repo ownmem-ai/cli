@@ -11,14 +11,14 @@ plain Markdown folder (`~/ownmem/memories`) and wires Claude Code and Codex CLI 
 your rules and resident memory, and everything an agent writes is encrypted on your machine and synced to all
 your other machines and to the ownmem web app. No git, no server that can read your notes.
 
-Install (Node ≥ 20). Copy the whole line; the URL ends in `main.tar.gz`. Run the same command again to update:
+Install from npm (Node ≥ 20). Run the same command again to update:
 
 ```bash
-npm install -g https://github.com/ownmem-ai/cli/archive/refs/heads/main.tar.gz
+npm install -g @ownmem/cli
 ```
 
 ```bash
-ownmem login                            # approve this computer in your browser (type the 6-digit code)
+ownmem login                            # approve this computer in your browser (open the link / scan the QR)
 #   or: ownmem login --passphrase         # email + vault passphrase (keys derived locally)
 ownmem install claude                   # and/or: ownmem install codex
 ownmem status                           # ✅/⚠️ checklist: logged in, unlocked, last sync, hooks per tool, Codex trust
@@ -33,10 +33,16 @@ Every command has help: `ownmem <command> --help` or `ownmem help <command>`.
 
 Full guide: https://ownmem.ai/docs/nest-mode
 
-**Browser approval (no passphrase needed):** `ownmem login` creates an ECDH P-256 key pair and prints a link + QR and
-a 6-digit code. Open the link where ownmem is open and unlocked, type the code, approve. The browser seals the
-vault key for this machine's public key (ECDH → HKDF → AES-256-GCM); the server only relays ciphertext and hands
-the CLI a session once. Only approve requests you started yourself. Without a passphrase the session can't be
+**Browser approval (no passphrase needed):** `ownmem login` creates a hybrid key pair, ECDH P-256 + ML-KEM-768
+(FIPS 203, post-quantum), and prints a link + QR. The link's `#fragment` holds the SHA-256 fingerprint of both public
+keys; browsers never send it to the server, so the approval page can check that the keys the server relays are
+really this machine's. Open the link where ownmem is open and unlocked and approve (a 6-digit code is the fallback
+check, only if you type the address by hand). The browser seals the vault key with both key exchanges
+(ECDH + ML-KEM → HKDF-SHA256 over the full transcript → AES-256-GCM); the server only relays ciphertext and hands
+the CLI a session once, so recorded traffic stays safe even against a future quantum computer. ML-KEM comes from
+[`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) (MIT; self-audited by its author, not yet
+independently audited), which is why it is only ever used together with ECDH: the key stays protected if
+either one holds. Only approve requests you started yourself. Without a passphrase the session can't be
 renewed silently: when it expires (30 days unused), run `ownmem login` again.
 
 ## How it works

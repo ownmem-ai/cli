@@ -64,10 +64,11 @@ async function main(argv: string[]): Promise<number> {
         const { email } = await loginWithDeviceLink({
           server, root, label: `ownmem CLI on ${shortHost()}`,
           onPrompt: ({ url, code }) => {
-            console.log("Approve this computer from a browser where ownmem is open (signed in and unlocked):");
+            console.log("Approve this computer from a browser where ownmem is open (signed in and unlocked).");
+            console.log("Open this link or scan the QR code (the part after # is a security fingerprint; keep the whole link):");
             console.log(`\n  ${url}\n`);
             try { console.log(encodeQR(url, "term")); } catch { /* terminal without QR support */ }
-            console.log(`Then type this code there:  ${code}\n`);
+            console.log(`Code: ${code}  (the page shows it too; only if you type the address by hand, type this code there)\n`);
             console.log("Only approve it yourself, on your own account. Waiting (5 minutes)…");
             if (!values["no-browser"]) openBrowser(url);
           },

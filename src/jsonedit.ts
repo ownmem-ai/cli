@@ -99,3 +99,48 @@ export function applyEdits(text: string, edits: Edit[]): string {
   for (const e of [...edits].sort((x, y) => y.from - x.from)) out = out.slice(0, e.from) + out.slice(e.to);
   return out;
 }
+
+/** Line ending, indent unit and key separator of a JSON text, to make inserted text look like the rest. */
+export function jsonStyle(text: string): { eol: string; unit: string; colon: string; multiline: boolean } {
+  const multiline = /\n/.test(text.trim());
+  return {
+    eol: text.includes("\r\n") ? "\r\n" : "\n",
+    unit: multiline ? (text.match(/^[ \t]+(?=["{[\]}])/m)?.[0] ?? "  ") : "",
+    colon: /"\s*:\s/.test(text) || multiline ? ": " : ":",
+    multiline,
+  };
+}
+
+const lineIndent = (text: string, pos: number) => {
+  const ls = text.lastIndexOf("\n", pos - 1) + 1;
+  return /^[ \t]*/.exec(text.slice(ls))![0];
+};
+
+/**
+ * Append one child to an object or array as a minimal text insertion: every existing byte stays as it is, the new
+ * child follows the container's layout (one per line with the same indent, or inline) and the file's line endings.
+ * `key` is required for objects; `st` overrides the style detected from `text`.
+ */
+export function appendChild(text: string, container: JNode, value: unknown, key?: string, st = jsonStyle(text)): string {
+  if (container.kind === "scalar") throw new Error("not a container");
+  const ser = (v: unknown, indent: string) => (st.unit ? JSON.stringify(v, null, st.unit).split("\n").join(st.eol + indent) : JSON.stringify(v));
+  const head = key === undefined ? "" : JSON.stringify(key) + st.colon;
+  const open = container.start;
+  const close = container.end - 1;
+  const children = container.kind === "object" ? container.members.map((m) => ({ start: m.keyStart, end: m.value.end })) : container.items;
+  if (!children.length) {
+    if (!st.multiline) return text.slice(0, open + 1) + head + ser(value, "") + text.slice(close);
+    const outer = lineIndent(text, open);
+    const inner = outer + st.unit;
+    return text.slice(0, open + 1) + st.eol + inner + head + ser(value, inner) + st.eol + outer + text.slice(close);
+  }
+  const between = text.slice(open + 1, children[0].start);
+  const last = children[children.length - 1];
+  if (between.includes("\n")) {
+    const indent = between.slice(between.lastIndexOf("\n") + 1);
+    return text.slice(0, last.end) + "," + st.eol + indent + head + ser(value, indent) + text.slice(last.end);
+  }
+  // inline container: "[a, b]" or "[a,b]"
+  const gap = children.length > 1 ? text.slice(children[0].end, children[1].start).replace(",", "") : between;
+  return text.slice(0, last.end) + "," + gap + head + JSON.stringify(value) + text.slice(last.end);
+}

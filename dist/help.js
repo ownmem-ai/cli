@@ -1,13 +1,14 @@
 /** `ownmem help`, `ownmem help <command>` and `ownmem <command> --help`. */
 import { DEFAULT_MAX_BYTES } from "./context.js";
-export const VERSION = "0.1.2";
-export const INSTALL_CMD = "npm install -g https://github.com/ownmem-ai/cli/archive/refs/heads/main.tar.gz";
+export const VERSION = "0.1.3";
+export const INSTALL_CMD = "npm install -g @ownmem/cli";
 export const COMMANDS = {
     login: {
         usage: ["ownmem login [--dir PATH] [--server URL] [--no-browser]", "ownmem login --passphrase [--email E] [--passphrase-stdin]"],
         summary: "Sign in on this computer, download your vault and decrypt it into PATH/memories (default ~/ownmem).\n" +
             "By default you approve this computer from a browser where ownmem is open (signed in and unlocked): open the\n" +
-            "link (or scan the QR code) and type the 6-digit code shown here. No passphrase needed.",
+            "link (or scan the QR code) and approve; the link carries a fingerprint of this computer's keys, so the page can\n" +
+            "check them. Type the 6-digit code only if you enter the address by hand. No passphrase needed.",
         options: [
             ["--dir PATH", "local folder for your memories (default ~/ownmem, or $OWNMEM_DIR)"],
             ["--server URL", "ownmem server (default https://ownmem.ai)"],

@@ -125,10 +125,11 @@ export class VaultClient {
   }
 
   /** Device link (no session needed): ask a browser that holds the vault to approve this CLI. */
-  createCliLink(pub: string, label: string, pollHash: string): Promise<{ id: string; expiresAt: number }> {
-    return this.json("/api/devices/link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "cli", pub, label, pollHash }) });
+  /** v2 (hybrid ECDH P-256 + ML-KEM-768). The server echoes `v`; an older server that doesn't is refused (no fallback to v1). */
+  createCliLink(pub: string, kemPub: string, label: string, pollHash: string): Promise<{ id: string; expiresAt: number; v?: number }> {
+    return this.json("/api/devices/link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "cli", v: 2, pub, kemPub, label, pollHash }) });
   }
-  pollCliLink(id: string, poll: string): Promise<{ status: "pending" | "approved" | "denied" | "expired"; approverPub?: string; ciphertext?: string; sessionCookie?: string }> {
+  pollCliLink(id: string, poll: string): Promise<{ status: "pending" | "approved" | "denied" | "expired"; v?: number; approverPub?: string; kemCt?: string; ciphertext?: string; sessionCookie?: string }> {
     return this.json(`/api/devices/link/${encodeURIComponent(id)}?poll=${encodeURIComponent(poll)}`);
   }
 

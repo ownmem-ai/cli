@@ -129,8 +129,9 @@ export class VaultClient {
         return j?.user?.email ?? null;
     }
     /** Device link (no session needed): ask a browser that holds the vault to approve this CLI. */
-    createCliLink(pub, label, pollHash) {
-        return this.json("/api/devices/link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "cli", pub, label, pollHash }) });
+    /** v2 (hybrid ECDH P-256 + ML-KEM-768). The server echoes `v`; an older server that doesn't is refused (no fallback to v1). */
+    createCliLink(pub, kemPub, label, pollHash) {
+        return this.json("/api/devices/link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "cli", v: 2, pub, kemPub, label, pollHash }) });
     }
     pollCliLink(id, poll) {
         return this.json(`/api/devices/link/${encodeURIComponent(id)}?poll=${encodeURIComponent(poll)}`);

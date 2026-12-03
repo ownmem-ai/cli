@@ -109,12 +109,48 @@ export class UserError extends Error {
   constructor(msg: string, public exitCode = 1) { super(msg); this.name = "UserError"; }
 }
 
+/** The lock this process holds (released on exit, even when a hook's timeout ends the process mid-sync). */
+let heldLock: string | null = null;
+let exitHookInstalled = false;
+const lockDir = () => path.join(configDir(), "sync.lock");
+const OWNER = "owner";
+
+function releaseHeldLock() {
+  const dir = heldLock;
+  if (!dir) return;
+  heldLock = null;
+  try {
+    const owner = JSON.parse(fs.readFileSync(path.join(dir, OWNER), "utf8")) as { pid?: number };
+    if (owner.pid !== process.pid) return; // someone else's lock now: leave it
+  } catch { /* no owner file: ours, half-written */ }
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+/** Is the process that owns this lock gone? Only answerable for locks taken on this host. */
+export function lockOwnerDead(dir: string): boolean {
+  let owner: { pid?: number; host?: string };
+  try {
+    owner = JSON.parse(fs.readFileSync(path.join(dir, OWNER), "utf8")) as { pid?: number; host?: string };
+  } catch {
+    return false; // no owner file yet (just created) or a lock from ownmem ≤ 0.1.2: fall back to the age check
+  }
+  if (typeof owner.pid !== "number" || owner.host !== os.hostname()) return false;
+  if (owner.pid === process.pid) return false;
+  try {
+    process.kill(owner.pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
 /**
- * Cross-process lock (several agents on one machine may sync at once): an exclusive mkdir,
- * considered stale after `staleMs` (a crashed sync).
+ * Cross-process lock (several agents on one machine may sync at once): an exclusive mkdir with the owner's pid
+ * inside. Stale when the owner process is gone (killed hook, crash) or, for locks without a readable owner,
+ * after `staleMs`. A process releases its lock when it exits, so a hook cut off by its timeout doesn't leave one.
  */
 export async function withLock<T>(fn: () => Promise<T>, { waitMs = 30_000, staleMs = 120_000 } = {}): Promise<T> {
-  const dir = path.join(configDir(), "sync.lock");
+  const dir = lockDir();
   ensureDir(configDir());
   const start = Date.now();
   for (;;) {
@@ -124,15 +160,18 @@ export async function withLock<T>(fn: () => Promise<T>, { waitMs = 30_000, stale
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       try {
-        if (Date.now() - fs.statSync(dir).mtimeMs > staleMs) { fs.rmSync(dir, { recursive: true, force: true }); continue; }
+        if (lockOwnerDead(dir) || Date.now() - fs.statSync(dir).mtimeMs > staleMs) { fs.rmSync(dir, { recursive: true, force: true }); continue; }
       } catch { continue; }
       if (Date.now() - start > waitMs) throw new UserError("Another ownmem sync is still running (lock held). Retry in a moment.");
       await new Promise((r) => setTimeout(r, 200));
     }
   }
+  heldLock = dir;
+  if (!exitHookInstalled) { process.on("exit", releaseHeldLock); exitHookInstalled = true; }
+  fs.writeFileSync(path.join(dir, OWNER), JSON.stringify({ pid: process.pid, host: os.hostname(), at: Date.now() }));
   try {
     return await fn();
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    releaseHeldLock();
   }
 }

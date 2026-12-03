@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * End-to-end (LOCAL ownmem-app dev server only): `ownmem login` without a passphrase. The CLI prints an approval
- * URL + 6-digit code; a browser where the vault is open approves it (typing the code); the CLI receives the
- * sealed vault key + a session, decrypts the vault, and can sync (uploads carry the vault proof).
+ * URL (key fingerprint in its #fragment) + 6-digit fallback code; a browser where the vault is open verifies the
+ * fingerprint and approves (device link v2: ECDH P-256 + ML-KEM-768); the CLI receives the sealed vault key + a
+ * session, decrypts the vault, and can sync (uploads carry the vault proof).
  *
  *   OWNMEM_APP_DIR=../ownmem-app  BASE=http://localhost:3101  node test/e2e/device-link.mjs
  */
@@ -60,19 +61,25 @@ try {
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (out += d));
   const exited = new Promise((res) => child.on("exit", res));
-  for (let i = 0; i < 100 && !/type this code there:\s+\d{6}/.test(out); i++) await new Promise((r) => setTimeout(r, 200));
+  for (let i = 0; i < 100 && !/Code: \d{6}/.test(out); i++) await new Promise((r) => setTimeout(r, 200));
   const url = out.match(/(http:\/\/\S+\/chat\/approve\?r=\S+)/)[1];
-  const code = out.match(/type this code there:\s+(\d{6})/)[1];
+  const code = out.match(/Code: (\d{6})/)[1];
+  assert.match(url, /#k=[A-Za-z0-9_-]{43}$/, "v2 link carries the key fingerprint in the #fragment");
   console.log(`  url ${url}  code ${code}`);
 
-  step("web: wrong code is refused; right code approves");
-  await page.goto(url);
+  step("web: typed URL (no fingerprint) needs the code and refuses a wrong one; the full link verifies and approves");
+  const [bare, frag] = url.split("#");
+  await page.goto(bare);
   await page.getByTestId("approve-warn").waitFor();
   assert.match(await page.getByTestId("approve-warn").innerText(), /ownmem login/);
+  await page.getByTestId("approve-manual").waitFor();
   await page.getByTestId("approve-code").fill(code === "000000" ? "111111" : "000000");
   await page.getByTestId("approve-submit").click();
   await page.getByText("doesn't match").waitFor();
-  await page.getByTestId("approve-code").fill(code);
+  await page.goto(`${bare}#${frag}`);
+  await page.reload();
+  await page.getByTestId("approve-fp-ok").waitFor();
+  assert.match(await page.getByTestId("approve-fp-ok").innerText(), new RegExp(code));
   await page.getByTestId("approve-submit").click();
   await page.getByTestId("approve-done").waitFor({ timeout: 30_000 });
   const code0 = await exited;

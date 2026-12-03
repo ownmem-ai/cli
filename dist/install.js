@@ -25,15 +25,16 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { writeFileAtomic, fileMode, configDir, UserError } from "./state.js";
-import { parseWithOffsets, removeChildren, applyEdits } from "./jsonedit.js";
+import { parseWithOffsets, removeChildren, applyEdits, appendChild, jsonStyle } from "./jsonedit.js";
 export const TOOLS = ["claude", "codex"];
 export const isTool = (t) => TOOLS.includes(t);
 const BEGIN = "<!-- ownmem:begin (managed by `ownmem install`; edit outside these markers) -->";
 const END = "<!-- ownmem:end -->";
-export function cliCommand() {
-    const bin = fs.realpathSync(process.argv[1]);
-    const q = (s) => (/[\s"]/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s);
-    return `${q(process.execPath)} ${q(bin)}`;
+/** Hook command for this CLI: both paths always quoted; forward slashes on Windows (shells there accept them). */
+export function cliCommand(execPath = process.execPath, script = fs.realpathSync(process.argv[1]), platform = process.platform) {
+    const norm = (s) => (platform === "win32" ? s.replace(/\\/g, "/") : s);
+    const q = (s) => `"${norm(s).replace(/"/g, '\\"')}"`;
+    return `${q(execPath)} ${q(script)}`;
 }
 export const isOwnmemHook = (cmd) => /ownmem/i.test(cmd) && /\shook\s+(session-start|stop)\b/.test(cmd);
 export function hookCommands(cli, tool, agent) {
@@ -70,18 +71,66 @@ export function stripOwnmemHooks(h) {
     }
     return { ...h, hooks };
 }
-export function addOwnmemHooks(h, cmds, tool) {
-    const out = stripOwnmemHooks(h);
-    const hooks = out.hooks;
+/** ownmem's hook groups, per event. */
+function ownmemEntries(cmds, tool) {
     const entry = (command, timeout, extra = {}) => ({
         ...(tool === "claude" ? { matcher: "" } : {}),
         hooks: [{ type: "command", command, timeout, ...extra }],
     });
     // Codex spills additionalContext over ~2,500 tokens to a file by default; the bundle is capped in bytes
     // (DEFAULT_MAX_BYTES), which can exceed that in non-Latin scripts, so raise the threshold for this hook.
-    (hooks.SessionStart ??= []).push(entry(cmds.sessionStart, 45, tool === "codex" ? { additionalContextLimit: 4000 } : {}));
-    (hooks.Stop ??= []).push(entry(cmds.stop, 60));
+    return [
+        ["SessionStart", entry(cmds.sessionStart, 45, tool === "codex" ? { additionalContextLimit: 4000 } : {})],
+        ["Stop", entry(cmds.stop, 60)],
+    ];
+}
+export function addOwnmemHooks(h, cmds, tool) {
+    const out = stripOwnmemHooks(h);
+    const hooks = out.hooks;
+    for (const [event, e] of ownmemEntries(cmds, tool))
+        (hooks[event] ??= []).push(e);
     return out;
+}
+/**
+ * Text version of addOwnmemHooks for an existing file: strip old ownmem handlers and append the new groups as minimal
+ * insertions, so the user's formatting (indent, key order, line endings, compact layout) stays byte for byte.
+ * Falls back to re-serializing only if the result isn't exactly the intended JSON.
+ */
+export function addOwnmemHooksText(text, cmds, tool) {
+    const stripped = stripOwnmemHooksText(text);
+    const raw = stripped.replace(/^\uFEFF/, "");
+    if (!raw.trim())
+        return JSON.stringify(addOwnmemHooks({}, cmds, tool), null, 2) + "\n";
+    const base = JSON.parse(raw);
+    const entries = ownmemEntries(cmds, tool);
+    const want = { ...base, hooks: { ...(base.hooks ?? {}) } };
+    for (const [event, e] of entries)
+        want.hooks[event] = [...(want.hooks[event] ?? []), e];
+    const st = jsonStyle(text); // style of the file as the user has it (stripping may have emptied it)
+    try {
+        let out = stripped;
+        const root = () => parseWithOffsets(out);
+        if (root().kind !== "object")
+            throw new Error("not an object");
+        if (!root().members.some((m) => m.key === "hooks")) {
+            out = appendChild(out, root(), Object.fromEntries(entries.map(([ev, e]) => [ev, [e]])), "hooks", st);
+        }
+        else {
+            for (const [event, e] of entries) {
+                const hooks = root().members.find((m) => m.key === "hooks").value;
+                if (hooks.kind !== "object")
+                    throw new Error("hooks is not an object");
+                const ev = hooks.members.find((m) => m.key === event)?.value;
+                if (ev && ev.kind !== "array")
+                    throw new Error("event is not an array");
+                out = ev ? appendChild(out, ev, e, undefined, st) : appendChild(out, hooks, [e], event, st);
+            }
+        }
+        if (isDeepStrictEqual(JSON.parse(out.replace(/^\uFEFF/, "")), want))
+            return out;
+    }
+    catch { /* fall through */ }
+    return JSON.stringify(want, null, st.unit || (st.multiline ? "  " : "")).split("\n").join(st.eol) + (/\r?\n$/.test(stripped) ? st.eol : "");
 }
 export function instructionsBlock(root, agent) {
     const mem = path.join(root, "memories");
@@ -98,22 +147,27 @@ export function instructionsBlock(root, agent) {
 ${END}`;
 }
 export function upsertBlock(text, block) {
-    const re = new RegExp(`${escape(BEGIN)}[\\s\\S]*?${escape(END)}\\n?`);
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const b = block.replace(/\r?\n/g, eol);
+    const re = new RegExp(`${escape(BEGIN)}[\\s\\S]*?${escape(END)}(?:\\r?\\n)?`);
+    // function replacement: the block contains user paths, and "$&" / "$1" in a string replacement would be expanded
     if (re.test(text))
-        return text.replace(re, block + "\n");
-    const sep = text && !text.endsWith("\n") ? "\n\n" : text ? "\n" : "";
-    return text + sep + block + "\n";
+        return text.replace(re, () => b + eol);
+    const sep = text && !text.endsWith("\n") ? eol + eol : text ? eol : "";
+    return text + sep + b + eol;
 }
 /** Cut the managed block (and the blank-line separator `upsertBlock` put before it when appending); nothing else changes. */
 export function removeBlock(text) {
-    const m = new RegExp(`${escape(BEGIN)}[\\s\\S]*?${escape(END)}\\n?`).exec(text);
+    const m = new RegExp(`${escape(BEGIN)}[\\s\\S]*?${escape(END)}(?:\\r?\\n)?`).exec(text);
     if (!m)
         return text;
     let from = m.index;
     const to = from + m[0].length;
     // the blank line before the block is ours when nothing but a newline (or the end) follows it
-    if (text.slice(0, from).endsWith("\n\n") && (to === text.length || text[to] === "\n"))
-        from -= 1;
+    const before = text.slice(0, from);
+    const nl = before.endsWith("\r\n\r\n") ? 2 : before.endsWith("\n\n") ? 1 : 0;
+    if (nl && (to === text.length || text[to] === "\n" || text.startsWith("\r\n", to)))
+        from -= nl;
     return text.slice(0, from) + text.slice(to);
 }
 /**
@@ -250,10 +304,32 @@ const sameJson = (a, b) => {
     }
 };
 /**
- * Write ownmem's version of `file` and remember how to undo it. `strip` removes ownmem's part from a text with a
- * minimal edit (it's how the "original" is derived when the file already had ownmem content or was edited since).
+ * Where writes to `file` must go: a symlinked CLAUDE.md / settings.json (dotfiles repos) is followed to its target, so
+ * the link itself stays a link. Missing files (or dangling links) resolve to where the file would be created.
  */
-function installFile(m, file, render, strip, json) {
+export function writeTarget(file) {
+    let p = file;
+    for (let i = 0; i < 40; i++) {
+        let st;
+        try {
+            st = fs.lstatSync(p);
+        }
+        catch {
+            return p;
+        }
+        if (!st.isSymbolicLink())
+            return p;
+        p = path.resolve(path.dirname(p), fs.readlinkSync(p));
+    }
+    throw new UserError(`${file}: too many levels of symbolic links.`);
+}
+const writeThrough = (file, data, mode) => writeFileAtomic(writeTarget(file), data, mode);
+/**
+ * Work out ownmem's version of `file` and how to undo it, without writing anything. `strip` removes ownmem's part
+ * from a text with a minimal edit (it's how the "original" is derived when the file already had ownmem content or
+ * was edited since).
+ */
+function planInstall(m, file, render, strip, json) {
     const cur = readBytes(file);
     const curText = cur ? cur.toString("utf8") : "";
     const mode = fileMode(file, 0o644);
@@ -270,15 +346,30 @@ function installFile(m, file, render, strip, json) {
         original = legacy; // 0.1.x install, untouched since: its backup is the exact original
         originalMode = fileMode(backupPath(file), mode);
     }
+    else if (rec && cur && rec.original !== null && sha256(Buffer.from(rec.original, "base64")) === sha256(cur)) {
+        original = cur; // an earlier install that failed before writing this file: it's still the original
+    }
     else {
         original = cur ? Buffer.from(strip(curText), "utf8") : null;
     }
     const out = render(curText);
-    writeFileAtomic(file, out, mode);
-    m.files[file] = { installedSha256: sha256(out), original: original ? original.toString("base64") : null, originalMode };
-    fs.rmSync(backupPath(file), { force: true });
+    return { file, out, mode, rec: { installedSha256: sha256(out), original: original ? original.toString("base64") : null, originalMode } };
 }
-/** Undo `installFile`: exact original bytes if untouched since install, otherwise a minimal edit. */
+/**
+ * Apply planned installs. The manifest (with every file's original bytes) is saved BEFORE any file is written and
+ * legacy backups are removed only AFTER all writes, so a failure half-way (disk full, permissions) still uninstalls
+ * back to the exact originals.
+ */
+function commitInstall(m, plans) {
+    for (const p of plans)
+        m.files[p.file] = p.rec;
+    saveManifest(m);
+    for (const p of plans)
+        writeThrough(p.file, p.out, p.mode);
+    for (const p of plans)
+        fs.rmSync(backupPath(p.file), { force: true });
+}
+/** Undo an install: exact original bytes if untouched since install, otherwise a minimal edit. */
 function uninstallFile(m, file, strip, json) {
     const cur = readBytes(file);
     const rec = m.files[file];
@@ -289,15 +380,15 @@ function uninstallFile(m, file, strip, json) {
             if (rec.original === null)
                 fs.rmSync(file, { force: true });
             else
-                writeFileAtomic(file, Buffer.from(rec.original, "base64"), rec.originalMode ?? fileMode(file, 0o644));
+                writeThrough(file, Buffer.from(rec.original, "base64"), rec.originalMode ?? fileMode(file, 0o644));
         }
         else if (!rec && legacy && json && sameJson(strip(curText), legacy.toString("utf8"))) {
-            writeFileAtomic(file, legacy, fileMode(backupPath(file), fileMode(file, 0o644)));
+            writeThrough(file, legacy, fileMode(backupPath(file), fileMode(file, 0o644)));
         }
         else {
             const out = strip(curText);
             if (out !== curText)
-                writeFileAtomic(file, out, fileMode(file, 0o644));
+                writeThrough(file, out, fileMode(file, 0o644));
         }
     }
     delete m.files[file];
@@ -308,9 +399,12 @@ export function installTool(tool, p) {
     const cmds = hookCommands(p.cli ?? cliCommand(), tool, p.agent);
     readJson(paths.hooks); // refuse invalid JSON before touching anything
     const m = loadManifest();
-    installFile(m, paths.hooks, (cur) => JSON.stringify(addOwnmemHooks(parseHooks(paths.hooks, cur), cmds, tool), null, 2) + "\n", stripOwnmemHooksText, true);
-    installFile(m, paths.instructions, (cur) => upsertBlock(cur, instructionsBlock(p.root, p.agent)), removeBlock, false);
-    saveManifest(m);
+    // Everything is computed first; nothing is written if any step fails.
+    const plans = [
+        planInstall(m, paths.hooks, (cur) => addOwnmemHooksText(cur, cmds, tool), stripOwnmemHooksText, true),
+        planInstall(m, paths.instructions, (cur) => upsertBlock(cur, instructionsBlock(p.root, p.agent)), removeBlock, false),
+    ];
+    commitInstall(m, plans);
     return paths;
 }
 export function uninstallTool(tool, home) {

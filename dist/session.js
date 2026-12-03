@@ -4,10 +4,10 @@
  * sign in with authKey; GET /api/vault → unwrap DEK with KEK.
  */
 import fs from "node:fs";
-import { deriveFromPassphrase, deriveVaultProof, unwrapDek, toB64, fromB64, dekKey, WrongKeyError } from "./core/crypto.js";
+import { deriveFromPassphrase, deriveVaultProof, unwrapDek, toB64, fromB64, dekKey, decryptBlob, WrongKeyError } from "./core/crypto.js";
 import { AuthError, HttpError, VaultClient } from "./api.js";
 import { saveSecrets, loadSecrets } from "./secrets.js";
-import { linkCode, newLinkKeyPair, openDekFromApprover } from "./core/device-link.js";
+import { approvalUrl, linkCodeV2, linkFingerprint, newLinkKeyPairV2, openDekFromApproverV2 } from "./core/device-link.js";
 import { loadState, saveState, shortHost, UserError } from "./state.js";
 import { deviceFolder } from "./core/layout.js";
 import { randomBytes, toHex } from "./core/crypto.js";
@@ -61,42 +61,89 @@ export async function loginWithPassphrase(p) {
     saveState(state);
     return { state, secrets };
 }
+/** Poll cadence while waiting for the browser approval (same numbers as ownmem-app/lib/link-poll.ts). */
+export const POLL_MS = 3000;
+export const MAX_POLL_MS = 20_000;
+/** After a transient failure (429, 5xx, network): double the wait, capped. */
+export const nextPollDelay = (prev) => Math.min(MAX_POLL_MS, Math.max(POLL_MS, prev) * 2);
+/** Rate limited, server hiccup or network blip: keep waiting instead of giving up. */
+export const isTransientPollError = (e) => e instanceof HttpError && (e.status === 0 || e.status === 408 || e.status === 429 || e.status >= 500);
 /**
- * Passphrase-free login (phase 5): the CLI makes an ECDH key pair, a browser where the vault is open approves it
- * (the user types the 6-digit code shown here), and the server relays the sealed DEK plus a new session cookie.
- * The server never sees the DEK. `onPrompt` shows the URL/code (and opens the browser).
+ * Wait for the approval until the request expires. Transient errors (429 / 5xx / network) back off and retry;
+ * only a final answer (approved / denied / expired) or a non-transient error ends the wait.
+ */
+export async function waitForApproval(poll, expiresAt, o = {}) {
+    const now = o.now ?? Date.now;
+    const sleep = o.sleep ?? ((ms) => new Promise((res) => setTimeout(res, ms)));
+    const base = o.pollMs ?? POLL_MS;
+    const cap = o.maxPollMs ?? MAX_POLL_MS;
+    let delay = base;
+    for (;;) {
+        await sleep(Math.max(0, Math.min(delay, expiresAt + 5000 - now())));
+        let r = null;
+        try {
+            r = await poll();
+            delay = base;
+        }
+        catch (e) {
+            if (!isTransientPollError(e))
+                throw e;
+            delay = Math.min(cap, Math.max(base, delay) * 2);
+        }
+        if (r && (r.status === "approved" || r.status === "denied" || r.status === "expired"))
+            return r;
+        if (now() >= expiresAt + 5000)
+            return { status: "expired" };
+    }
+}
+/**
+ * Passphrase-free login (phase 5), device link v2: the CLI makes an ECDH P-256 + ML-KEM-768 key pair; the approval
+ * URL carries the full fingerprint of both public keys in its #fragment (QR code / opened browser — never sent to
+ * the server), so a browser where the vault is open can verify the keys the server relays. The approver seals the
+ * DEK with the hybrid KEM and the server relays it plus a new session cookie. The server never sees the DEK.
+ * `onPrompt` shows the URL/code (and opens the browser); the code is only needed when the URL is typed by hand.
  */
 export async function loginWithDeviceLink(p) {
     const client = new VaultClient(p.server);
-    const keys = await newLinkKeyPair();
+    const keys = await newLinkKeyPairV2();
     const poll = toB64(randomBytes(32)).replace(/[+/=]/g, "");
     const pollHash = toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(poll))));
-    const { id, expiresAt } = await client.createCliLink(keys.publicKeyB64, p.label, pollHash);
-    p.onPrompt({ url: `${client.origin}/chat/approve?r=${encodeURIComponent(id)}`, code: await linkCode(keys.publicKeyB64), expiresAt });
-    let r;
-    for (;;) {
-        await new Promise((res) => setTimeout(res, p.pollMs ?? 2000));
-        r = await client.pollCliLink(id, poll);
-        if (r.status === "approved")
-            break;
-        if (r.status === "denied")
-            throw new UserError("The request was denied in the browser.");
-        if (r.status === "expired" || Date.now() > expiresAt + 5000)
-            throw new UserError("The request expired. Run ownmem login again.");
-    }
+    const created = await client.createCliLink(keys.publicKeyB64, keys.kemPublicKeyB64, p.label, pollHash);
+    if (created.v !== 2)
+        throw new UserError("This ownmem server doesn't support post-quantum device approval yet. Update the server, or log in with: ownmem login --passphrase");
+    const { id, expiresAt } = created;
+    const fingerprint = await linkFingerprint(keys.publicKeyB64, keys.kemPublicKeyB64);
+    p.onPrompt({ url: approvalUrl(client.origin, id, fingerprint), code: await linkCodeV2(keys.publicKeyB64, keys.kemPublicKeyB64), expiresAt });
+    const r = await waitForApproval(() => client.pollCliLink(id, poll), expiresAt, { pollMs: p.pollMs });
+    if (r.status === "denied")
+        throw new UserError("The request was denied in the browser.");
+    if (r.status !== "approved")
+        throw new UserError("The request expired. Run ownmem login again.");
+    // Never accept an ECDH-only (v1) approval for this v2 request.
+    if (r.v !== 2 || !r.kemCt || !r.approverPub || !r.ciphertext)
+        throw new UserError("The approval used an outdated protocol. Reload ownmem in the browser and run ownmem login again.");
     const cookie = r.sessionCookie ?? "";
     const i = cookie.indexOf("=");
     if (i <= 0)
         throw new UserError("Approval returned no session. Run ownmem login again.");
     client.cookies = { [cookie.slice(0, i)]: cookie.slice(i + 1) };
-    const dek = await openDekFromApprover(keys, r.approverPub, r.ciphertext, id);
+    let dek;
+    try {
+        dek = await openDekFromApproverV2(keys, r.approverPub, r.kemCt, r.ciphertext, id);
+    }
+    catch {
+        throw new UserError("The approval couldn't be decrypted (keys didn't match). Nothing was saved. Run ownmem login again.");
+    }
+    finally {
+        keys.kemSecretKey.fill(0);
+    }
     const email = (await client.sessionEmail())?.toLowerCase();
     if (!email)
         throw new UserError("Signed in, but the session couldn't be read. Run ownmem login again.");
     const cloud = await client.getMeta();
-    // Check the key belongs to this vault: an empty vault confirms the vault proof; otherwise sync decrypts the blob.
-    if (cloud.version === 0)
-        await client.registerProof(await deriveVaultProof(dek));
+    // Check the key belongs to this vault BEFORE it is stored: an empty vault confirms the vault proof; otherwise the
+    // current blob must decrypt with it.
+    await verifyDek(client, dek, cloud.version);
     const prev = loadState();
     const sameAccount = prev && prev.email === email && new URL(prev.server).origin === new URL(p.server).origin;
     const host = shortHost();
@@ -113,6 +160,20 @@ export async function loginWithDeviceLink(p) {
     await saveSecrets(state.server, email, secrets);
     saveState(state);
     return { state, secrets, email };
+}
+/** Throws a UserError unless `dek` opens this account's vault (blob decrypts, or the server confirms the vault proof). */
+export async function verifyDek(client, dek, version) {
+    if (version === 0) {
+        await client.registerProof(await deriveVaultProof(dek));
+        return;
+    }
+    const blob = await client.download(version);
+    try {
+        await decryptBlob(await dekKey(dek), blob);
+    }
+    catch {
+        throw new UserError("The key received doesn't open this account's vault. Nothing was saved. Run ownmem login again.");
+    }
 }
 /** Re-derive keys from the passphrase for the stored account (after `ownmem lock`). */
 export async function unlockWithPassphrase(state, passphrase) {

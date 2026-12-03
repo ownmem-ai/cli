@@ -150,7 +150,7 @@ describe("2. uninstall: byte-exact restore, or a minimal edit after user changes
     installTool(tool, { root: "/r", agent: `${tool}-h-ab12`, cli: CLI, home });
     // user edits: an odd-spaced new key at the top, and a note after the ownmem block
     const installed = fs.readFileSync(p.hooks, "utf8");
-    const edited = installed.replace(/^\{\n/, '{\n  "mine":   [1,2,   3],\n');
+    const edited = installed.replace(/^\{/, '{"mine":   [1,2,   3],');
     fs.writeFileSync(p.hooks, edited);
     fs.chmodSync(p.hooks, 0o600);
     fs.appendFileSync(p.instructions, "\n## my later note\n");
