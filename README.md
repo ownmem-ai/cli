@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](https://nodejs.org)
-[![Works with Claude Code and Codex](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex-555.svg)](https://ownmem.ai/docs/nest-mode)
+[![Works with Claude Code and Codex](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex-555.svg)](https://ownmem.ai/docs/nest-mode?ref=gh-cli)
 
 **Shared memory for Claude Code and Codex: one end-to-end encrypted vault, synced to a local Markdown folder and loaded by session hooks.** Website: [ownmem.ai](https://ownmem.ai/?ref=gh-cli)
 
@@ -36,7 +36,7 @@ somewhere else, re-run `ownmem install codex` and re-trust the hooks in Codex (`
 
 Every command has help: `ownmem <command> --help` or `ownmem help <command>`.
 
-Full guide: https://ownmem.ai/docs/nest-mode
+Full guide: https://ownmem.ai/docs/nest-mode?ref=gh-cli. Agents without hooks (Claude.ai, ChatGPT, Cursor) can use the same memory through the remote MCP server: [ownmem-ai/memory](https://github.com/ownmem-ai/memory).
 
 **Browser approval (no passphrase needed):** `ownmem login` creates a hybrid key pair, ECDH P-256 + ML-KEM-768
 (FIPS 203, post-quantum), and prints a link + QR. The link's `#fragment` holds the SHA-256 fingerprint of both public
