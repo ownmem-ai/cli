@@ -13,7 +13,7 @@ import { merge3, snapshotHashes, conflictPath } from "./core/merge3.js";
 import { migrateLayout } from "./core/layout.js";
 import { isMemoryPath } from "./core/vfs.js";
 import { ConflictError, QuotaError } from "./api.js";
-import { localSnapshot, scanDisk, writeSnapshot } from "./localfs.js";
+import { planLocal, scanDisk, writeSnapshot, MASS_DELETE_MAX } from "./localfs.js";
 import { loadBase, saveBase, saveState, withLock, UserError, requireState } from "./state.js";
 import { openSession, withAuth, persistCookies, uploadWithProof } from "./session.js";
 const EMPTY = { files: {}, tombstones: {} };
@@ -30,25 +30,28 @@ export async function runSync(mode, opts = {}) {
         const state = requireState();
         const u = await openSession(state);
         try {
-            return await syncLocked(u, mode, now);
+            return await syncLocked(u, mode, now, Boolean(opts.allowMassDelete));
         }
         finally {
             await persistCookies(u).catch(() => { });
         }
     });
 }
-async function syncLocked(u, mode, now) {
+async function syncLocked(u, mode, now, allowMassDelete = false) {
     const st = u.state;
     const baseBlob = loadBase();
     let base = baseBlob && st.baseVersion > 0 ? await decryptSnapshot(u, baseBlob) : EMPTY;
     // No base on disk although we synced before (cache wiped): merge without a base → differences kept both ways.
     let noBase = Boolean(st.noBase) || (st.baseVersion > 0 && !baseBlob);
     const scan = scanDisk(st.root);
-    let working = localSnapshot(base, scan, now());
+    const plan = planLocal(base, scan, now(), { allowMassDelete });
+    let working = plan.snapshot;
+    const keep = new Set(plan.kept.map((k) => k.path));
     const res = {
         version: st.baseVersion, pulled: false, pushed: false, fromCloud: [], uploaded: [], conflicts: [], chatMerges: [],
         disk: { written: [], deleted: [], deferred: [] }, skipped: scan.skipped, dirty: false,
         totals: { memoryFiles: 0, chatRecords: 0 }, fromCloudMemories: 0, fromCloudChats: 0, deletedFromCloud: 0,
+        kept: plan.kept, massDeleteBlocked: plan.massDeleteBlocked,
     };
     let dirty = !sameHashes(snapshotHashes(working), snapshotHashes(base)) || noBase;
     const conflictName = (p) => conflictPath(p, st.device, now());
@@ -109,7 +112,7 @@ async function syncLocked(u, mode, now) {
             throw e;
         }
     }
-    res.disk = writeSnapshot(st.root, working, scan, conflictName);
+    res.disk = writeSnapshot(st.root, working, scan, conflictName, keep);
     for (const d of res.disk.deferred)
         res.conflicts.push(d);
     res.dirty = dirty || res.disk.deferred.length > 0;
@@ -145,6 +148,11 @@ export function formatResult(r, mode) {
         lines.push(`  merged chat ${c}`);
     for (const s of r.skipped)
         lines.push(`  skipped ${s}`);
+    if (r.massDeleteBlocked) {
+        const n = (r.kept ?? []).filter((k) => k.reason === "mass-delete guard").length;
+        lines.push(`  WARNING: ${n} file(s) are missing locally, more than one sync deletes on its own (>${MASS_DELETE_MAX} or >20%). Their cloud copies were kept.`);
+        lines.push("  If you really deleted them, run: ownmem sync --allow-mass-delete");
+    }
     if (r.dirty && mode === "pull")
         lines.push("  local edits not uploaded yet (run ownmem push)");
     if (!r.pulled && !r.pushed && !r.fromCloud.length)
