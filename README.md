@@ -14,7 +14,7 @@ your other machines and to the ownmem web app. No git, no server that can read y
 Install from npm (Node ≥ 20):
 
 ```bash
-npm install -g @ownmem/cli
+npm install -g @ownmem/cli@latest
 ```
 
 ```bash
