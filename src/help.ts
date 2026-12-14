@@ -57,9 +57,13 @@ export const COMMANDS: Record<string, CommandHelp> = {
     examples: ["ownmem status", "ownmem status --json"],
   },
   sync: {
-    usage: ["ownmem sync [--quiet] [--json]"],
+    usage: ["ownmem sync [--quiet] [--json] [--allow-mass-delete]"],
     summary: "Pull, merge (per-file 3-way merge, like the web app) and push. Conflicts keep both versions.",
-    options: [["--quiet, -q", "print only conflicts (on stderr)"], ["--json", "print the full result as JSON"]],
+    options: [
+      ["--quiet, -q", "print only conflicts (on stderr)"],
+      ["--json", "print the full result as JSON"],
+      ["--allow-mass-delete", "apply more local deletions than one sync applies on its own (over 20 files or 20%)"],
+    ],
     examples: ["ownmem sync", "ownmem sync --quiet"],
   },
   pull: {
@@ -69,9 +73,13 @@ export const COMMANDS: Record<string, CommandHelp> = {
     examples: ["ownmem pull"],
   },
   push: {
-    usage: ["ownmem push [--quiet] [--json]"],
+    usage: ["ownmem push [--quiet] [--json] [--allow-mass-delete]"],
     summary: "Upload local edits. Same as `ownmem sync`: an upload always merges what is in the cloud first.",
-    options: [["--quiet, -q", "print only conflicts (on stderr)"], ["--json", "print the full result as JSON"]],
+    options: [
+      ["--quiet, -q", "print only conflicts (on stderr)"],
+      ["--json", "print the full result as JSON"],
+      ["--allow-mass-delete", "apply more local deletions than one sync applies on its own (over 20 files or 20%)"],
+    ],
     examples: ["ownmem push"],
   },
   context: {

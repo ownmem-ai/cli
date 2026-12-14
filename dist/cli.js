@@ -51,6 +51,7 @@ async function main(argv) {
             tool: { type: "string" },
             "max-bytes": { type: "string" },
             timeout: { type: "string" },
+            "allow-mass-delete": { type: "boolean" },
         },
     });
     switch (cmd) {
@@ -175,7 +176,7 @@ async function main(argv) {
         case "sync":
         case "pull":
         case "push": {
-            const r = await runSync(cmd).catch((e) => {
+            const r = await runSync(cmd, { allowMassDelete: Boolean(values["allow-mass-delete"]) }).catch((e) => {
                 if (!isNetworkError(e))
                     throw e;
                 const s = loadState();
