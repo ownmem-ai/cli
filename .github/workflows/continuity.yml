@@ -1,0 +1,43 @@
+name: Agent continuity
+on:
+  push:
+    branches: [feat/agent-continuity, main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm test
+      - run: npm --prefix community test
+      - run: npm pack
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: ownmem-cli
+          path: ownmem-cli-*.tgz
+  discovery:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify public handoff instructions and metadata
+        run: |
+          set -eu
+          curl --retry 2 -fsS https://ownmem.ai/llms.txt -o index.txt
+          grep -F 'https://ownmem.ai/skills/ownmem/SKILL.md' index.txt
+          curl --retry 2 -fsS https://ownmem.ai/skills/ownmem/SKILL.md -o skill.md
+          grep -q vault_status skill.md
+          curl --retry 2 -fsS https://ownmem.ai/.well-known/ai-agent.json | jq -e 'tostring | contains("vault_status")'
+          curl --retry 2 -fsS https://ownmem.ai/openapi.json | jq -e '.paths["/chat/api/agent/plan"].get != null'

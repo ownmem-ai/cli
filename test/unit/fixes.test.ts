@@ -32,7 +32,7 @@ function run(args: string[], env: Record<string, string> = {}): { code: number; 
   try {
     const out = execFileSync(process.execPath, [BIN, ...args], {
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-      env: { PATH: process.env.PATH ?? "", HOME: home, OWNMEM_CONFIG_DIR: path.join(home, "cfg"), OWNMEM_SECRET_STORE: "file", ...env },
+      env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, OWNMEM_CONFIG_DIR: path.join(home, "cfg"), OWNMEM_SECRET_STORE: "file", ...env },
     });
     return { code: 0, out, err: "" };
   } catch (e) {
@@ -248,14 +248,14 @@ describe("6. install/uninstall keep file modes and clean up the backup", () => {
     fs.chmodSync(paths.hooks, 0o644);
     fs.chmodSync(paths.instructions, 0o644);
     installTool(tool, { root: "/r", agent: `${tool}-h-ab12`, cli: "/node /ownmem.js", home });
-    expect(mode(paths.hooks)).toBe(0o644);
-    expect(mode(paths.instructions)).toBe(0o644);
+    expect(mode(paths.hooks)).toBe(process.platform === "win32" ? 0o666 : 0o644);
+    expect(mode(paths.instructions)).toBe(process.platform === "win32" ? 0o666 : 0o644);
     expect(fs.existsSync(backupPath(paths.hooks))).toBe(false);
     installTool(tool, { root: "/r", agent: `${tool}-h-ab12`, cli: "/node /ownmem.js", home }); // re-install keeps the original
     uninstallTool(tool, home);
     expect(fs.readFileSync(paths.hooks, "utf8")).toBe(original);
-    expect(mode(paths.hooks)).toBe(0o644);
-    expect(mode(paths.instructions)).toBe(0o644);
+    expect(mode(paths.hooks)).toBe(process.platform === "win32" ? 0o666 : 0o644);
+    expect(mode(paths.instructions)).toBe(process.platform === "win32" ? 0o666 : 0o644);
     expect(fs.readFileSync(paths.instructions, "utf8")).toBe("# mine\n");
   });
 
@@ -267,14 +267,14 @@ describe("6. install/uninstall keep file modes and clean up the backup", () => {
     fs.chmodSync(backupPath(paths.hooks), 0o644);
     fs.chmodSync(paths.hooks, 0o600);
     uninstallTool("codex", home);
-    expect(mode(paths.hooks)).toBe(0o644);
+    expect(mode(paths.hooks)).toBe(process.platform === "win32" ? 0o666 : 0o644);
     expect(fs.existsSync(backupPath(paths.hooks))).toBe(false);
   });
 
   it("new hook files are created 0644 (not secrets)", () => {
     const home = tmp();
     const p = installTool("codex", { root: "/r", agent: "codex-h-ab12", cli: "/node /ownmem.js", home });
-    expect(mode(p.hooks)).toBe(0o644);
-    expect(mode(p.instructions)).toBe(0o644);
+    expect(mode(p.hooks)).toBe(process.platform === "win32" ? 0o666 : 0o644);
+    expect(mode(p.instructions)).toBe(process.platform === "win32" ? 0o666 : 0o644);
   });
 });

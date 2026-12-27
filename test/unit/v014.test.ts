@@ -184,7 +184,7 @@ describe("detectInstall", () => {
     const d = mk("nvm/v24/lib/node_modules/@ownmem/cli");
     const i = detectInstall(d, "darwin");
     expect(i).toMatchObject({ method: "npm", canRun: true, command: "npm install -g @ownmem/cli@latest" });
-    expect(i.prefix).toBe(path.resolve(d, "../../../.."));
+    expect(i.prefix).toBe(path.resolve(d, "../../../..").split(path.sep).join("/"));
   });
   it("GitHub tarball install (whole repo unpacked) → tarball, still runnable", () => {
     expect(detectInstall(mk("p/lib/node_modules/@ownmem/cli", ["src"]), "linux")).toMatchObject({ method: "tarball", canRun: true });
@@ -205,7 +205,7 @@ describe("detectInstall", () => {
 describe("runUpdate", () => {
   const prefixWith = (version = "0.1.3") => {
     const prefix = fs.realpathSync(tmp());
-    const pkgRoot = path.join(prefix, "lib/node_modules/@ownmem/cli");
+    const pkgRoot = path.join(prefix, process.platform === "win32" ? "node_modules/@ownmem/cli" : "lib/node_modules/@ownmem/cli");
     fs.mkdirSync(pkgRoot, { recursive: true });
     fs.mkdirSync(path.join(prefix, "bin"));
     fs.writeFileSync(path.join(pkgRoot, "package.json"), JSON.stringify({ version }));
@@ -233,12 +233,15 @@ describe("runUpdate", () => {
   });
   it("npm global: runs exactly `npm install --global @ownmem/cli@<latest> --prefix <prefix>` and shows old → new", async () => {
     const { prefix, pkgRoot } = prefixWith();
-    const info = { ...detectInstall(pkgRoot, process.platform === "win32" ? "linux" : process.platform), prefix };
+    const info = { ...detectInstall(pkgRoot), prefix };
     const r = await go({ info, onRun: () => fs.writeFileSync(path.join(pkgRoot, "package.json"), JSON.stringify({ version: "99.0.0" })) });
     expect(r.code).toBe(0);
     expect(r.calls).toHaveLength(1);
-    expect(path.basename(r.calls[0][0]).replace(/\.cmd$/, "")).toBe("npm");
-    expect(r.calls[0][1]).toEqual(["install", "--global", "@ownmem/cli@99.0.0", "--prefix", prefix]);
+    if (process.platform === "win32") {
+      expect(r.calls[0][0]).toBe(process.execPath);
+      expect(path.basename(r.calls[0][1][0])).toBe("npm-cli.js");
+    } else expect(path.basename(r.calls[0][0])).toBe("npm");
+    expect(r.calls[0][1].slice(process.platform === "win32" ? 1 : 0)).toEqual(["install", "--global", "@ownmem/cli@99.0.0", "--prefix", prefix]);
     expect(r.log).toContain(`${VERSION} → 99.0.0`);
     expect(r.log).toContain("/hooks");
     expect(readCache()).toBeNull(); // cleared: no stale notice after updating
@@ -246,7 +249,7 @@ describe("runUpdate", () => {
   it("registry unreachable → installs @latest (npm decides), still one command", async () => {
     const { prefix, pkgRoot } = prefixWith();
     const r = await go({ fetchImpl: failingFetch, info: { method: "npm", pkgRoot, prefix, command: "", canRun: true } });
-    expect(r.calls[0][1]).toEqual(["install", "--global", "@ownmem/cli@latest", "--prefix", prefix]);
+    expect(r.calls[0][1].slice(process.platform === "win32" ? 1 : 0)).toEqual(["install", "--global", "@ownmem/cli@latest", "--prefix", prefix]);
   });
   it("npm fails → its exit code, and the manual command", async () => {
     const { prefix, pkgRoot } = prefixWith();

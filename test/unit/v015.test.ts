@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 describe("0.1.5 safe deletion", () => {
-  it("version is 0.1.5", () => expect(VERSION).toBe("0.1.5"));
+  it("version is 0.1.6", () => expect(VERSION).toBe("0.1.6"));
 
   it("an oversized synced note is kept (not tombstoned) and its disk copy is left alone", () => {
     const root = tmp();

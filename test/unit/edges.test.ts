@@ -30,7 +30,7 @@ function run(args: string[], home: string, env: Record<string, string> = {}) {
   try {
     const out = execFileSync(process.execPath, [BIN, ...args], {
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-      env: { PATH: process.env.PATH ?? "", HOME: home, OWNMEM_CONFIG_DIR: path.join(home, "cfg"), OWNMEM_SECRET_STORE: "file", ...env },
+      env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, OWNMEM_CONFIG_DIR: path.join(home, "cfg"), OWNMEM_SECRET_STORE: "file", ...env },
     });
     return { code: 0, out, err: "" };
   } catch (e) {
@@ -121,7 +121,7 @@ describe("2. uninstall: byte-exact restore, or a minimal edit after user changes
     installTool(tool, { root: "/r", agent: `${tool}-h-ab12`, cli: CLI, home }); // re-install: original is kept
     uninstallTool(tool, home);
     expect(fs.readFileSync(p.hooks, "utf8")).toBe(compact);
-    expect(mode(p.hooks)).toBe(0o640);
+    expect(mode(p.hooks)).toBe(process.platform === "win32" ? 0o666 : 0o640);
     expect(fs.readFileSync(p.instructions, "utf8")).toBe("# mine, no trailing newline");
     expect(fs.existsSync(backupPath(p.hooks))).toBe(false);
   });
@@ -159,7 +159,7 @@ describe("2. uninstall: byte-exact restore, or a minimal edit after user changes
     expect(after).toContain('"mine":   [1,2,   3],'); // untouched bytes
     expect(after).not.toMatch(/ownmem/);
     expect(JSON.parse(after)).toEqual({ mine: [1, 2, 3], ...JSON.parse(compact) });
-    expect(mode(p.hooks)).toBe(0o600);
+    expect(mode(p.hooks)).toBe(process.platform === "win32" ? 0o666 : 0o600);
     expect(fs.readFileSync(p.instructions, "utf8")).toBe("# mine\n\n## my later note\n");
   });
 

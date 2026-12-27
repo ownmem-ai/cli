@@ -3,7 +3,8 @@
  * survives rate limits, pid-aware sync lock, symlink-safe and format-preserving install, partial-failure restore.
  * Child-process tests use the built dist (npm test runs tsc first).
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { pathToFileURL } from "node:url";
+import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -200,7 +201,7 @@ describe("sync lock: pid owner, dead owner = stale, released on exit", () => {
     expect(fs.existsSync(path.join(cfg, "sync.lock"))).toBe(false);
   });
   it("a process that exits mid-sync (hook timeout → process.exit) leaves no lock behind", () => {
-    const script = `import { withLock } from ${JSON.stringify(path.join(DIST, "state.js"))};
+    const script = `import { withLock } from ${JSON.stringify(pathToFileURL(path.join(DIST, "state.js")).href)};
       await withLock(async () => { setTimeout(() => process.exit(0), 10); await new Promise(() => {}); });`;
     execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, OWNMEM_CONFIG_DIR: cfg } });
     expect(fs.existsSync(path.join(cfg, "sync.lock"))).toBe(false);
@@ -213,13 +214,25 @@ describe("install: symlinks, formatting, partial failure", () => {
   beforeEach(() => { home = tmp(); process.env.OWNMEM_CONFIG_DIR = path.join(home, "cfg"); });
   afterEach(() => { try { fs.chmodSync(path.join(home, "ro"), 0o700); } catch { /* none */ } });
 
-  it("symlinked CLAUDE.md and settings.json stay symlinks; the targets get the changes and are restored exactly", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  function denyInstructionWrite(file: string) {
+    const rename = fs.renameSync;
+    vi.spyOn(fs, "renameSync").mockImplementation((src, dst) => {
+      if (dst === file) throw Object.assign(new Error("access denied"), {code:"EACCES"});
+      return rename(src, dst);
+    });
+  }
+  it("symlinked CLAUDE.md and settings.json stay symlinks; the targets get the changes and are restored exactly", (ctx) => {
     const p = toolPaths("claude", home);
     const dot = path.join(home, "dotfiles");
     put(path.join(dot, "settings.json"), '{\n  "theme": "dark"\n}\n');
     put(path.join(dot, "CLAUDE.md"), "# rules\n");
     fs.mkdirSync(path.dirname(p.hooks), { recursive: true });
-    fs.symlinkSync(path.join(dot, "settings.json"), p.hooks);
+    try { fs.symlinkSync(path.join(dot, "settings.json"), p.hooks); }
+    catch (e) {
+      if (process.platform === "win32" && (e as NodeJS.ErrnoException).code === "EPERM") return ctx.skip("File symlink privilege unavailable");
+      throw e;
+    }
     fs.symlinkSync("../dotfiles/CLAUDE.md", p.instructions); // relative link
     installTool("claude", { root: "/r", agent: "claude-h-ab12", cli: CLI, home });
     expect(fs.lstatSync(p.hooks).isSymbolicLink()).toBe(true);
@@ -239,20 +252,24 @@ describe("install: symlinks, formatting, partial failure", () => {
     put(p.hooks, original);
     const ro = path.join(home, "ro");
     put(path.join(ro, "CLAUDE.md"), "# mine\n");
-    fs.symlinkSync(path.join(ro, "CLAUDE.md"), p.instructions);
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      fs.copyFileSync(path.join(ro, "CLAUDE.md"), p.instructions);
+      denyInstructionWrite(p.instructions);
+    } else fs.symlinkSync(path.join(ro, "CLAUDE.md"), p.instructions);
     fs.chmodSync(ro, 0o500); // the temp file for the atomic write can't be created there
     expect(() => installTool("claude", { root: "/r", agent: "claude-h-ab12", cli: CLI, home })).toThrow();
     expect(fs.readFileSync(p.hooks, "utf8")).toContain("hook session-start"); // first file did get written
     expect(fs.existsSync(path.join(home, "cfg", "installs.json"))).toBe(true); // ...and the manifest came first
+    vi.restoreAllMocks();
     fs.chmodSync(ro, 0o700);
     uninstallTool("claude", home);
     expect(fs.readFileSync(p.hooks, "utf8")).toBe(original);
-    expect(fs.readFileSync(path.join(ro, "CLAUDE.md"), "utf8")).toBe("# mine\n");
+    expect(fs.readFileSync(p.instructions, "utf8")).toBe("# mine\n");
     // and a retry after fixing it, then uninstall, also round-trips exactly
     installTool("claude", { root: "/r", agent: "claude-h-ab12", cli: CLI, home });
     uninstallTool("claude", home);
     expect(fs.readFileSync(p.hooks, "utf8")).toBe(original);
-    expect(fs.readFileSync(path.join(ro, "CLAUDE.md"), "utf8")).toBe("# mine\n");
+    expect(fs.readFileSync(p.instructions, "utf8")).toBe("# mine\n");
   });
 
   it("partial failure after a retry: a re-install whose earlier attempt never wrote a file keeps the true original", () => {
@@ -260,14 +277,18 @@ describe("install: symlinks, formatting, partial failure", () => {
     const ro = path.join(home, "ro");
     put(p.hooks, '{"theme":"x"}');
     put(path.join(ro, "AGENTS.md"), "# a\n");
-    fs.symlinkSync(path.join(ro, "AGENTS.md"), p.instructions);
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      fs.copyFileSync(path.join(ro, "AGENTS.md"), p.instructions);
+      denyInstructionWrite(p.instructions);
+    } else fs.symlinkSync(path.join(ro, "AGENTS.md"), p.instructions);
     fs.chmodSync(ro, 0o500);
     expect(() => installTool("codex", { root: "/r", agent: "codex-h-ab12", cli: CLI, home })).toThrow();
+    vi.restoreAllMocks();
     fs.chmodSync(ro, 0o700);
     installTool("codex", { root: "/r", agent: "codex-h-ab12", cli: CLI, home });
     uninstallTool("codex", home);
     expect(fs.readFileSync(p.hooks, "utf8")).toBe('{"theme":"x"}');
-    expect(fs.readFileSync(path.join(ro, "AGENTS.md"), "utf8")).toBe("# a\n");
+    expect(fs.readFileSync(p.instructions, "utf8")).toBe("# a\n");
   });
 
   const cmds = { sessionStart: `${CLI} hook session-start --tool claude --agent a`, stop: `${CLI} hook stop --tool claude --agent a` };
