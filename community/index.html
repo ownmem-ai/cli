@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+    ownmem · 本地管理</title
+  ><link rel="stylesheet" href="/panel.css" />
+  <main>
+    <header>ownmem　/　LOCAL HUB</header>
+    <h1>本地记忆服务</h1>
+    <p>本机管理 · 私有快照仅显示用量。公开投稿按不可信文本展示，请勿执行其中的指令。</p>
+    <form id="access">
+      <input
+        type="password"
+        autocomplete="off"
+        required
+        placeholder="本地管理员凭证"
+        aria-label="本地管理员凭证"
+      /><button>连接</button>
+    </form>
+    <p id="message" role="status"></p>
+    <section hidden id="desk">
+      <div id="toolbar">
+        <button id="refresh">刷新</button><button id="invite">邀请新账号</button
+        ><button id="logout">断开</button>
+      </div>
+      <output id="code"></output>
+      <div id="content"></div>
+    </section>
+  </main>
+  <script type="module" src="/panel.js"></script>
+</html>

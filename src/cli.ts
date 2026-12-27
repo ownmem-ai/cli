@@ -33,6 +33,10 @@ async function main(argv: string[]): Promise<number> {
     console.log(commandHelp(cmd));
     return 0;
   }
+  if (cmd === "history") {
+    console.log(JSON.stringify(await (await import("./history.js")).history(rest), null, 2));
+    return 0;
+  }
   const { values, positionals } = parseArgsOrExplain(cmd, {
     args: rest,
     allowPositionals: true,

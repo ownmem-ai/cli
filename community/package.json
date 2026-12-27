@@ -1,0 +1,13 @@
+{
+  "name": "ownmem-local-hub",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "test": "node --test hub.test.mjs",
+    "start": "node start.mjs"
+  }
+}

@@ -4,6 +4,12 @@ export { VERSION } from "./version.js";
 import { VERSION } from "./version.js";
 export const INSTALL_CMD = "npm install -g @ownmem/cli";
 export const COMMANDS = {
+    history: {
+        usage: ["ownmem history save", "ownmem history list", "ownmem history restore NAME NEW_DIRECTORY", "ownmem history import FILE NEW_DIRECTORY"],
+        summary: "Save encrypted local memory snapshots. Restore Markdown into a NEW folder only. No chats, credentials or automatic uploads.",
+        examples: ["ownmem history save", "ownmem history list"],
+        notes: ["Keep the vault unlock method separately. Old snapshots retain deleted notes until removed."],
+    },
     login: {
         usage: ["ownmem login [--dir PATH] [--server URL] [--no-browser]", "ownmem login --passphrase [--email E] [--passphrase-stdin]"],
         summary: "Sign in on this computer, download your vault and decrypt it into PATH/memories (default ~/ownmem).\n" +
@@ -155,6 +161,7 @@ Usage: ownmem <command> [options]
 
 Account
 ${line("login", "approve this computer in your browser (or --passphrase) and download your vault")}
+${line("history", "save, list or recover encrypted notes into a fresh folder")}
 ${line("status", "logged in? unlocked? folder, last sync, hooks per tool (and Codex trust)")}
 ${line("lock", "remove the vault key from this machine (files stay)")}
 ${line("unlock", "put the key back (passphrase accounts; others: ownmem login)")}
