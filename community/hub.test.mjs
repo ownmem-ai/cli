@@ -192,3 +192,26 @@ test("aggregate alerts do not preserve the submitted note, and plan changes coun
   assert.equal(summary.upgrades[0].n, 1);
   assert.ok(!JSON.stringify(summary).includes("unique-private-canary"));
 });
+
+test("UTC rollover counts return once and enforces snapshot and device expiry", async (t) => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const call = await setup(t),
+    a = await enroll(call),
+    b = await enroll(call, a.account);
+  const key = await dekKey(generateDek());
+  const blob = await encryptBlob(key, Buffer.from("blue"));
+  const { id } = await call(a.secret, "/snapshot", blob, 201, { "x-base-id": "empty", "x-retain-days": "2" });
+  const read = () => call(b.secret, "/snapshot/" + id);
+  await read();
+  assert.equal((await call(admin, "/admin")).retention.returningAccounts, 0);
+  t.mock.timers.setTime(start + 86400000);
+  assert.equal(Buffer.from(await decryptBlob(key, await read())).toString(), "blue");
+  await read();
+  assert.equal((await call(admin, "/admin")).retention.returningAccounts, 1);
+  t.mock.timers.setTime(start + 2 * 86400000);
+  await call(b.secret, "/snapshot/" + id, undefined, 404);
+  assert.deepEqual(await call(b.secret, "/history"), []);
+  t.mock.timers.setTime(start + 31 * 86400000);
+  await call(b.secret, "/history", undefined, 401);
+});
