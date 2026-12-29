@@ -3,6 +3,8 @@
  * Usage: ownmem <command> [options]   (ownmem help)
  */
 import { parseArgs } from "node:util";
+import fs from "node:fs";
+import { targets, events, unsafeWrite, checkNest, writeSize } from "./nest.js";
 import path from "node:path";
 import { loginWithPassphrase, loginWithDeviceLink, unlockWithPassphrase, readPassphrase, readLine, unlockHint, hasPassphrase } from "./session.js";
 import { VERSION, COMMANDS, commandHelp, mainHelp } from "./help.js";
@@ -220,7 +222,7 @@ async function main(argv) {
             const st = toolStatus(tool);
             console.log(`\n${installHeadline(st)}\n`);
             console.log(`Installed for ${p.label} as agent ${agent}.`);
-            console.log(`  hooks:        ${p.hooks} (SessionStart: sync + context; Stop: sync)`);
+            console.log(`  hooks:        ${p.hooks} (SessionStart, PreToolUse, PostToolUse, Stop)`);
             console.log(`  instructions: ${p.instructions}`);
             console.log(`  memory dir:   ${dir}`);
             try {
@@ -300,7 +302,7 @@ function formatTools(tools) {
             continue;
         }
         const agents = [...new Set(t.hooks.map((h) => h.agent).filter(Boolean))].join(", ");
-        const missing = ["SessionStart", "Stop"].filter((e) => !t.hooks.some((h) => h.event === e));
+        const missing = events.filter((e) => !t.hooks.some((h) => h.event === e));
         out.push(`${toolNeedsAttention(t) ? WARN : OK} ${t.label.padEnd(12)} hooks in ${t.hooksFile}${agents ? ` (agent ${agents})` : ""}${missing.length ? ` — missing ${missing.join(", ")}; re-run: ownmem install ${t.tool}` : ""}`);
         if (t.tool === "codex") {
             const by = t.hooks.map((h) => `${h.event}: ${h.trust}`).join(", ");
@@ -325,17 +327,48 @@ function maxBytes(v) {
         throw new UserError("--max-bytes must be a number ≥ 1000.");
     return n;
 }
-/** Hooks must never break the agent: every failure is reported on stderr and exit code is 0. */
+/** Only a targeted, unsafe or stale write may block. Other work stays available offline. */
 async function hook(kind, values) {
     const agent = typeof values.agent === "string" ? values.agent : undefined;
     const timeoutMs = Number(values.timeout ?? 25) * 1000;
+    const pre = kind === "pre-write", post = kind === "post-write";
+    let input = {};
+    const state = loadState();
+    if (!state)
+        return 0;
+    if (pre || post || kind === "stop") {
+        try {
+            if (!process.stdin.isTTY)
+                input = JSON.parse(fs.readFileSync(0, "utf8")) ?? {};
+        }
+        catch { /* no payload */ }
+    }
+    const paths = targets(input, state.root);
+    const deny = (message) => { console.error("ownmem: " + message); return 2; };
+    if (pre || post) {
+        if (!paths.length || !agent)
+            return 0;
+        if (pre) {
+            const problem = unsafeWrite(state.root, agent, paths) || writeSize(input, state.root, paths);
+            if (problem)
+                return deny(problem);
+        }
+    }
+    else if (kind !== "session-start" && kind !== "stop")
+        return 0;
     let syncError;
+    let stale = false;
     try {
         await Promise.race([
-            runSync("sync"),
+            runSync(pre ? "pull" : "sync", { postHook: post }),
             new Promise((_, rej) => setTimeout(() => rej(new Error(`timed out after ${timeoutMs / 1000} s`)), timeoutMs).unref()),
         ]).then((r) => {
             const res = r;
+            stale = pre && paths.some(p => res.disk.written.includes(p) || res.disk.deleted.includes(p) || res.conflicts.some(c => c.path === p));
+            for (const warning of res.skipped.slice(0, 5))
+                console.error("ownmem: skipped " + warning);
+            if (res.massDeleteBlocked)
+                console.error("ownmem: mass deletion held for review");
             for (const c of res.conflicts)
                 process.stderr.write(`ownmem: conflict in ${c.path}, local copy kept as ${c.copyPath}\n`);
         });
@@ -343,6 +376,17 @@ async function hook(kind, values) {
     catch (e) {
         syncError = e.message;
         process.stderr.write(`ownmem: sync skipped: ${syncError}\n`);
+    }
+    if (pre && (stale || syncError))
+        return deny("Refresh failed or target changed. Re-read memory before retrying.");
+    if (kind === "stop" && agent) {
+        const issues = checkNest(scanDisk(state.root), agent);
+        if (issues.length) {
+            const reason = "ownmem layout (" + issues.length + "):\n" + issues.slice(0, 6).join("\n");
+            console.error(reason);
+            if (!input.stop_hook_active && values.tool === "claude")
+                console.log(JSON.stringify({ decision: "block", reason }));
+        }
     }
     if (kind !== "session-start")
         return 0;

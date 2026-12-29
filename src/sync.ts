@@ -54,20 +54,20 @@ async function decryptSnapshot(u: Unlocked, blob: Uint8Array): Promise<Snapshot>
   return unpackSnapshot(await decryptBlob(u.dek, blob));
 }
 
-export async function runSync(mode: SyncMode, opts: { now?: () => number; allowMassDelete?: boolean } = {}): Promise<SyncResult> {
+export async function runSync(mode: SyncMode, opts: { now?: () => number; allowMassDelete?: boolean; postHook?: boolean } = {}): Promise<SyncResult> {
   const now = opts.now ?? Date.now;
   return withLock(async () => {
     const state = requireState();
     const u = await openSession(state);
     try {
-      return await syncLocked(u, mode, now, Boolean(opts.allowMassDelete));
+      return await syncLocked(u, mode, now, Boolean(opts.allowMassDelete), opts.postHook);
     } finally {
       await persistCookies(u).catch(() => {});
     }
   });
 }
 
-async function syncLocked(u: Unlocked, mode: SyncMode, now: () => number, allowMassDelete = false): Promise<SyncResult> {
+async function syncLocked(u: Unlocked, mode: SyncMode, now: () => number, allowMassDelete = false, postHook = false): Promise<SyncResult> {
   const st = u.state;
   const baseBlob = loadBase();
   let base: Snapshot = baseBlob && st.baseVersion > 0 ? await decryptSnapshot(u, baseBlob) : EMPTY;
@@ -83,9 +83,16 @@ async function syncLocked(u: Unlocked, mode: SyncMode, now: () => number, allowM
     totals: { memoryFiles: 0, chatRecords: 0 }, fromCloudMemories: 0, fromCloudChats: 0, deletedFromCloud: 0,
     kept: plan.kept, massDeleteBlocked: plan.massDeleteBlocked,
   };
+  // Coalesce a burst under the cross-process lock. Stop and manual sync always flush.
+  const elapsed = now() - (st.lastPostPushAt ?? 0);
+  if (postHook && st.lastPostPushAt && elapsed >= 0 && elapsed < 2000) {
+    res.dirty = true;
+    return res;
+  }
   let dirty = !sameHashes(snapshotHashes(working), snapshotHashes(base)) || noBase;
   const conflictName = (p: string) => conflictPath(p, st.device, now());
 
+  let pendingBase: Uint8Array | undefined;
   let cloudVersion = await withAuth(u, () => u.client.getVersion());
   for (let attempt = 0; attempt < 3; attempt++) {
     if (cloudVersion > st.baseVersion || (noBase && cloudVersion > 0)) {
@@ -98,11 +105,10 @@ async function syncLocked(u: Unlocked, mode: SyncMode, now: () => number, allowM
       res.chatMerges.push(...r.chatMerges);
       working = r.merged;
       base = remote;
-      saveBase(blob);
+      pendingBase = blob;
       st.baseVersion = cloudVersion;
       st.noBase = false;
       noBase = false;
-      saveState(st);
       dirty = r.localWins.length > 0;
       res.pulled = true;
       res.version = cloudVersion;
@@ -122,9 +128,9 @@ async function syncLocked(u: Unlocked, mode: SyncMode, now: () => number, allowM
       const before = snapshotHashes(base);
       for (const [p, h] of Object.entries(snapshotHashes(working))) if (before[p] !== h) res.uploaded.push(p);
       base = working;
-      saveBase(blob);
+      pendingBase = blob;
       Object.assign(st, { baseVersion: up.version, sizeBytes: up.sizeBytes, quotaBytes: up.quotaBytes });
-      saveState(st);
+      if (postHook) st.lastPostPushAt = now();
       res.pushed = true;
       res.version = up.version;
       dirty = false;
@@ -141,6 +147,8 @@ async function syncLocked(u: Unlocked, mode: SyncMode, now: () => number, allowM
   res.disk = writeSnapshot(st.root, working, scan, conflictName, keep);
   for (const d of res.disk.deferred) res.conflicts.push(d);
   res.dirty = dirty || res.disk.deferred.length > 0;
+  // Advance the merge base only after the local write succeeds, including after a retry.
+  if (pendingBase) saveBase(pendingBase);
   st.lastSyncAt = now();
   saveState(st);
   res.sizeBytes = st.sizeBytes;

@@ -8,6 +8,7 @@
  */
 import fs from "node:fs";
 import { scanDisk, diskPath } from "./localfs.js";
+import { recent } from "./nest.js";
 import { RESIDENT_PATH, SHARED_ROOT, DEVICES_ROOT } from "./core/vfs.js";
 export const QUEEN_ROOT = `${SHARED_ROOT}/queen`;
 export const RULES_PATH = `${QUEEN_ROOT}/rules.md`;
@@ -86,6 +87,9 @@ export function buildContext(o) {
         }
         out += l + "\n";
     }
+    const digest = recent(files);
+    if (digest && enc(out + digest + "\n") < max)
+        out += digest + "\n";
     if (indexLines.length && enc(out) < max) {
         const idxHead = `## Index (paths under ${mem}/)\n\n`;
         const more = (k) => `- … ${k} more file(s); list ${mem} to see them\n`;

@@ -26,6 +26,7 @@ export type State = {
   /** True right after login into a non-empty folder: first sync merges without a base (keeps both on difference). */
   noBase?: boolean;
   lastSyncAt?: number;
+  lastPostPushAt?: number;
   sizeBytes?: number;
   quotaBytes?: number;
   host: string;
@@ -127,14 +128,14 @@ function releaseHeldLock() {
 }
 
 /** Is the process that owns this lock gone? Only answerable for locks taken on this host. */
-export function lockOwnerDead(dir: string): boolean {
+function ownerDead(dir: string): boolean | undefined {
   let owner: { pid?: number; host?: string };
   try {
     owner = JSON.parse(fs.readFileSync(path.join(dir, OWNER), "utf8")) as { pid?: number; host?: string };
   } catch {
-    return false; // no owner file yet (just created) or a lock from ownmem ≤ 0.1.2: fall back to the age check
+    return undefined; // no owner file yet (just created) or a lock from ownmem ≤ 0.1.2: fall back to the age check
   }
-  if (typeof owner.pid !== "number" || owner.host !== os.hostname()) return false;
+  if (typeof owner.pid !== "number" || owner.host !== os.hostname()) return undefined;
   if (owner.pid === process.pid) return false;
   try {
     process.kill(owner.pid, 0);
@@ -142,6 +143,10 @@ export function lockOwnerDead(dir: string): boolean {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "ESRCH";
   }
+}
+
+export function lockOwnerDead(dir: string): boolean {
+  return ownerDead(dir) === true;
 }
 
 /**
@@ -160,7 +165,7 @@ export async function withLock<T>(fn: () => Promise<T>, { waitMs = 30_000, stale
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       try {
-        if (lockOwnerDead(dir) || Date.now() - fs.statSync(dir).mtimeMs > staleMs) { fs.rmSync(dir, { recursive: true, force: true }); continue; }
+        if (ownerDead(dir) ?? (Date.now() - fs.statSync(dir).mtimeMs > staleMs)) { fs.rmSync(dir, { recursive: true, force: true }); continue; }
       } catch { continue; }
       if (Date.now() - start > waitMs) throw new UserError("Another ownmem sync is still running (lock held). Retry in a moment.");
       await new Promise((r) => setTimeout(r, 200));

@@ -1,4 +1,4 @@
-// Copied verbatim from ownmem-app/lib/merge3.ts — keep in sync (format compatibility with the web client).
+// Same merge rules as the web client. CLI retries also check existing conflict siblings.
 /**
  * Per-file three-way merge (see docs/SYNC-DESIGN.md). `synced` holds each path's content hash at the
  * last successful sync, so we know which side changed:
@@ -85,7 +85,19 @@ export function merge3(local: Snapshot, remote: Snapshot, synced: Record<string,
         continue;
       }
       put(p, r);
-      const copy = conflictPath(p, device, now);
+      // A retry after an interrupted sync can already have published this exact copy.
+      const prefix = conflictPath(p, device, now).replace(/-\d{8}-\d{4}(?:\.[^./]+)?$/, "-");
+      const existing = Object.keys(remote.files).find(k => k.startsWith(prefix) &&
+        /^(?:\d+-)?\d{8}-\d{4}\.[^./]+$/.test(k.slice(prefix.length)) &&
+        k.endsWith(p.slice(p.lastIndexOf("."))) && remote.files[k].content === l.entry.content &&
+        !local.tombstones[k] && (!local.files[k] || local.files[k].content === l.entry.content));
+      if (existing) {
+        res.remoteWins.push(p);
+        res.conflicts.push({ path: p, copyPath: existing });
+        continue;
+      }
+      let copy = conflictPath(p, device, now);
+      for (let i = 2; paths.has(copy) || merged.files[copy]; i++) copy = conflictPath(p, device + "-" + i, now);
       merged.files[copy] = { content: l.entry.content, mtime: now };
       res.conflicts.push({ path: p, copyPath: copy });
       res.localWins.push(copy);

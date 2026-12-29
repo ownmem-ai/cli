@@ -110,7 +110,7 @@ describe("2 + 7. Codex hooks: location, trust detection, status, next steps", ()
     let st = toolStatus("codex", home);
     expect(st.configured).toBe(true);
     expect(st.trusted).toBe(false);
-    expect(st.hooks.map((h) => [h.event, h.trust, h.agent])).toEqual([["SessionStart", "untrusted", "codex-h-ab12"], ["Stop", "untrusted", "codex-h-ab12"]]);
+    expect(st.hooks.map((h) => [h.event, h.trust, h.agent])).toEqual([["SessionStart", "untrusted", "codex-h-ab12"], ["PreToolUse", "untrusted", "codex-h-ab12"], ["PostToolUse", "untrusted", "codex-h-ab12"], ["Stop", "untrusted", "codex-h-ab12"]]);
     expect(nextSteps(st).join("\n")).toMatch(/\/hooks[\s\S]*trust[\s\S]*new Codex session/);
 
     // What Codex writes when the user trusts them in /hooks:
@@ -122,6 +122,11 @@ describe("2 + 7. Codex hooks: location, trust detection, status, next steps", ()
     fs.writeFileSync(cfg, [
       "[hooks.state]", "",
       `[hooks.state.${JSON.stringify(`${p.hooks}:session_start:0:0`)}]`, `trusted_hash = "${codexHookHash("SessionStart", undefined, ss)}"`, "",
+      ...["PreToolUse","PostToolUse"].flatMap(event => {
+        const group = file.hooks[event][0];
+        const key = event === "PreToolUse" ? "pre_tool_use" : "post_tool_use";
+        return [`[hooks.state.${JSON.stringify(`${p.hooks}:${key}:0:0`)}]`, `trusted_hash = "${codexHookHash(event, group.matcher, group.hooks[0])}"`, ""];
+      }),
       `[hooks.state.${JSON.stringify(`${p.hooks}:stop:0:0`)}]`, `trusted_hash = "${codexHookHash("Stop", undefined, stop)}"`, "",
     ].join("\n"));
     st = toolStatus("codex", home);
@@ -131,7 +136,7 @@ describe("2 + 7. Codex hooks: location, trust detection, status, next steps", ()
     // re-install with a different agent id changes the command → Codex sees a modified hook
     installTool("codex", { root: "/r", agent: "codex-h-zz99", cli: "/node /ownmem.js", home });
     st = toolStatus("codex", home);
-    expect(st.hooks.map((h) => h.trust)).toEqual(["modified", "modified"]);
+    expect(st.hooks.map((h) => h.trust)).toEqual(Array(4).fill("modified"));
 
     fs.appendFileSync(cfg, `[hooks.state.${JSON.stringify(`${p.hooks}:stop:0:0`)}]\nenabled = false\n`);
     expect(toolStatus("codex", home).hooks.find((h) => h.event === "Stop")!.trust).toBe("disabled");

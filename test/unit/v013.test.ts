@@ -16,7 +16,7 @@ import { encryptBlob, dekKey, generateDek, toB64 } from "../../src/core/crypto";
 import { loginWithDeviceLink, waitForApproval, nextPollDelay, POLL_MS, MAX_POLL_MS } from "../../src/session";
 import { HttpError } from "../../src/api";
 import { withLock, lockOwnerDead } from "../../src/state";
-import { installTool, uninstallTool, toolPaths, cliCommand, upsertBlock, removeBlock, addOwnmemHooksText, stripOwnmemHooksText, instructionsBlock } from "../../src/install";
+import { hookCommands, installTool, uninstallTool, toolPaths, cliCommand, upsertBlock, removeBlock, addOwnmemHooksText, stripOwnmemHooksText, instructionsBlock } from "../../src/install";
 
 process.env.OWNMEM_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "ownmem-013-cfg-"));
 process.env.OWNMEM_SECRET_STORE = "file";
@@ -191,6 +191,7 @@ describe("sync lock: pid owner, dead owner = stale, released on exit", () => {
     const dir = path.join(cfg, "sync.lock");
     fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, "owner"), JSON.stringify({ pid: process.ppid, host: os.hostname(), at: Date.now() }));
+    fs.utimesSync(dir, new Date(0), new Date(0)); // even a long-running live owner must keep the lock
     expect(lockOwnerDead(dir)).toBe(false);
     await expect(withLock(async () => "ran", { waitMs: 300 })).rejects.toThrow(/lock held/);
   });
@@ -270,7 +271,7 @@ describe("install: symlinks, formatting, partial failure", () => {
     expect(fs.readFileSync(path.join(ro, "AGENTS.md"), "utf8")).toBe("# a\n");
   });
 
-  const cmds = { sessionStart: `${CLI} hook session-start --tool claude --agent a`, stop: `${CLI} hook stop --tool claude --agent a` };
+  const cmds = hookCommands(CLI, "claude", "a");
   it.each([
     ["4-space + CRLF", '{\r\n    "theme": "dark",\r\n    "hooks": {\r\n        "Stop": [\r\n            { "hooks": [ { "type": "command", "command": "x" } ] }\r\n        ]\r\n    }\r\n}\r\n'],
     ["tabs, no hooks key", '{\n\t"theme": "dark",\n\t"permissions": { "allow": ["Bash(ls)"] }\n}\n'],

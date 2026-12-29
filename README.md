@@ -25,7 +25,7 @@ ownmem status                           # ✅/⚠️ checklist: logged in, unloc
 ```
 
 **Codex: trust the hooks.** Codex doesn't run new hooks until you trust them, so after `ownmem install codex` your
-memory isn't loaded yet: open Codex (`codex`), type `/hooks`, review the two ownmem hooks (SessionStart and Stop)
+memory isn't loaded yet: open Codex (`codex`), type `/hooks`, review the four ownmem hooks (SessionStart, PreToolUse, PostToolUse and Stop)
 and trust them, then start a new session. `ownmem status` shows `trust: trusted` once that's done. (Codex desktop app:
 Settings → Hooks.) Claude Code has no such step: start a new session after `ownmem install claude`.
 
@@ -88,7 +88,7 @@ renewed silently: when it expires (30 days unused), run `ownmem login` again.
 | `ownmem login [--email E] [--dir PATH] [--server URL] [--passphrase-stdin]` | sign in, download and decrypt into `PATH/memories` |
 | `ownmem sync` / `pull` / `push` | merge local edits with the cloud (`--quiet`, `--json`) |
 | `ownmem context [--agent ID] [--max-bytes N]` | print the resident bundle: rules, shared resident, agent resident, file index |
-| `ownmem install claude\|codex [--agent-id ID]` | SessionStart (sync + context) and Stop (sync) hooks, standing instructions in `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`, agent folder |
+| `ownmem install claude\|codex [--agent-id ID]` | SessionStart, PreToolUse, PostToolUse and Stop hooks, standing instructions in `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`, agent folder |
 | `ownmem uninstall claude\|codex\|all` | remove hooks and instructions (memories stay); untouched files get their exact original bytes back |
 | `ownmem status [--json]` | ✅/⚠️ checklist: logged in?, key unlocked?, local folder, last sync, hooks configured per tool, and whether Codex trusts them |
 | `ownmem lock` / `unlock` / `logout` | remove the key from this machine / put it back / forget this machine. After `lock`, passphrase accounts run `ownmem unlock`; accounts without a passphrase run `ownmem login` and approve in the browser |
@@ -123,3 +123,10 @@ client — and `@napi-rs/keyring` (OS credential store, MIT). Everything else is
 (WebCrypto, `fetch`, `util.parseArgs`).
 
 MIT licensed.
+
+### Memory write hooks
+
+Reinstall only when you want to activate these hooks. SessionStart includes up to six recently edited Markdown paths from the last seven days, budget permitting. This is a local view of file modification times, not a history log.
+PreToolUse refreshes targeted memory writes (Claude Write/Edit/MultiEdit, Codex apply_patch/Edit/Write). Re-read a changed target before retrying. If refresh fails, a targeted write is blocked. Shell writes bypass this check.
+PostToolUse syncs changes, coalescing follow-up pushes within two seconds. Stop retries sync and checks your device folder for large files, missing descriptions, missing index entries and broken Markdown links. Claude gets one correction request per Stop chain. Codex gets diagnostics on stderr.
+Split topics above 300 lines or 32 KiB. Keep resident.md within 4096 bytes. The 512 KiB hard limit applies to each text file. Writes whose final size cannot be predicted are checked at scan time. Skipped files stay local and previous synced copies are protected.

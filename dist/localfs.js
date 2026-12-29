@@ -196,12 +196,37 @@ export function writeSnapshot(root, merged, scan, conflictName, keep = new Set()
             continue;
         const now = current(p);
         if (now !== scanned) {
-            const copy = conflictName(p);
-            write(copy, f.content);
+            const first = conflictName(p);
+            let copy = first;
+            for (let n = 2;; n++) {
+                if (!merged.files[copy] && !merged.tombstones[copy]) {
+                    const file = diskPath(root, copy);
+                    fs.mkdirSync(path.dirname(file), { recursive: true });
+                    try {
+                        fs.writeFileSync(file, f.content, { flag: "wx" });
+                        break;
+                    }
+                    catch (e) {
+                        if (e.code !== "EEXIST")
+                            throw e;
+                        if (current(copy) === f.content && !scan.files.has(copy))
+                            break;
+                    }
+                }
+                const ext = path.extname(first);
+                copy = first.slice(0, first.length - ext.length) + "-" + n + ext;
+            }
             rep.deferred.push({ path: p, copyPath: copy });
             continue;
         }
         write(p, f.content);
+        // Preserve remote edit time so first download does not look like a day of edits.
+        if (f.mtime > 0 && f.mtime <= Date.now()) {
+            try {
+                fs.utimesSync(diskPath(root, p), new Date(), new Date(f.mtime));
+            }
+            catch { /* optional metadata */ }
+        }
         rep.written.push(p);
     }
     for (const [p, d] of scan.files) {

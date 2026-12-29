@@ -86,7 +86,7 @@ export const COMMANDS = {
     },
     install: {
         usage: ["ownmem install claude|codex [--agent-id ID]"],
-        summary: "Add the SessionStart (sync + context) and Stop (sync) hooks, a standing-instructions block, and this agent's\n" +
+        summary: "Add SessionStart, PreToolUse, PostToolUse and Stop hooks, a standing-instructions block, and this agent's\n" +
             "folder devices/<agent-id>/. Claude Code: ~/.claude/settings.json + CLAUDE.md. Codex: ~/.codex/hooks.json +\n" +
             "AGENTS.md. Re-running is safe; other hooks are kept and file permissions are preserved.",
         options: [["--agent-id ID", "agent folder name (default <tool>-<host>-<4 chars>; lowercase letters, digits, dashes)"]],
@@ -118,12 +118,12 @@ export const COMMANDS = {
         ],
     },
     hook: {
-        usage: ["ownmem hook session-start|stop --agent ID [--tool claude|codex] [--timeout SECONDS]"],
+        usage: ["ownmem hook session-start|pre-write|post-write|stop --agent ID [--tool claude|codex] [--timeout SECONDS]"],
         summary: "Used by the installed hooks; you don't need to run it. session-start syncs and prints the context as\n" +
-            "hookSpecificOutput.additionalContext; stop syncs. Never fails (errors go to stderr, exit code 0).",
+            "hookSpecificOutput.additionalContext; pre-write can block with exit 2. post-write syncs and stop checks layout.",
         options: [
             ["--agent ID", "agent folder under devices/"],
-            ["--tool T", "which tool runs the hook (informational)"],
+            ["--tool T", "which tool runs the hook"],
             ["--timeout SECONDS", "give up on the network sync after this long (default 25)"],
             ["--max-bytes N", `cap for the whole JSON line session-start prints (default ${DEFAULT_MAX_BYTES})`],
         ],
@@ -170,7 +170,7 @@ Agents
 ${line("install", "claude|codex: add hooks + instructions for that tool")}
 ${line("uninstall", "claude|codex|all: remove them (memories are kept)")}
 ${line("context", "print the session bundle the hook loads")}
-${line("hook", "session-start|stop (run by the installed hooks)")}
+${line("hook", "session-start|pre-write|post-write|stop (run by the installed hooks)")}
 
 Quick start
   ${INSTALL_CMD}

@@ -102,16 +102,16 @@ function releaseHeldLock() {
     fs.rmSync(dir, { recursive: true, force: true });
 }
 /** Is the process that owns this lock gone? Only answerable for locks taken on this host. */
-export function lockOwnerDead(dir) {
+function ownerDead(dir) {
     let owner;
     try {
         owner = JSON.parse(fs.readFileSync(path.join(dir, OWNER), "utf8"));
     }
     catch {
-        return false; // no owner file yet (just created) or a lock from ownmem ≤ 0.1.2: fall back to the age check
+        return undefined; // no owner file yet (just created) or a lock from ownmem ≤ 0.1.2: fall back to the age check
     }
     if (typeof owner.pid !== "number" || owner.host !== os.hostname())
-        return false;
+        return undefined;
     if (owner.pid === process.pid)
         return false;
     try {
@@ -121,6 +121,9 @@ export function lockOwnerDead(dir) {
     catch (e) {
         return e.code === "ESRCH";
     }
+}
+export function lockOwnerDead(dir) {
+    return ownerDead(dir) === true;
 }
 /**
  * Cross-process lock (several agents on one machine may sync at once): an exclusive mkdir with the owner's pid
@@ -140,7 +143,7 @@ export async function withLock(fn, { waitMs = 30_000, staleMs = 120_000 } = {}) 
             if (e.code !== "EEXIST")
                 throw e;
             try {
-                if (lockOwnerDead(dir) || Date.now() - fs.statSync(dir).mtimeMs > staleMs) {
+                if (ownerDead(dir) ?? (Date.now() - fs.statSync(dir).mtimeMs > staleMs)) {
                     fs.rmSync(dir, { recursive: true, force: true });
                     continue;
                 }

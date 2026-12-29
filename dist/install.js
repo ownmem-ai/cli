@@ -3,11 +3,12 @@
  *
  * Claude Code (~/.claude/settings.json, hooks docs: code.claude.com/docs/en/hooks):
  *   SessionStart → ownmem hook session-start   (sync, then print the resident bundle as additionalContext)
+ *   PreToolUse / PostToolUse → refresh and sync targeted memory edits
  *   Stop         → ownmem hook stop            (sync; uploads what the agent wrote this turn)
  *   + a standing-instructions block in ~/.claude/CLAUDE.md
  * Codex CLI ($CODEX_HOME/hooks.json, default ~/.codex/hooks.json — where current Codex discovers user hooks;
  *   `[core] hooksPath` is not a Codex setting and is ignored, docs: learn.chatgpt.com/docs/hooks):
- *   SessionStart / Stop, same commands. Codex skips new or changed hooks until the user trusts them in `/hooks`;
+ *   SessionStart / PreToolUse / PostToolUse / Stop, same commands. Codex skips new or changed hooks until the user trusts them in `/hooks`;
  *   trust is recorded in config.toml as [hooks.state."<file>:<event>:<group>:<handler>"] trusted_hash = <hash>,
  *   which `codexHookHash` reproduces so `ownmem status` can tell whether the ownmem hooks are trusted.
  *   + the same block in ~/.codex/AGENTS.md
@@ -19,6 +20,7 @@
  * wrote, uninstall puts the original back (or deletes the file if there was none). If the user edited it since,
  * only ownmem's entries are cut out of the text (format-preserving minimal edit) and the current mode is kept.
  */
+import { events } from "./nest.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -36,10 +38,12 @@ export function cliCommand(execPath = process.execPath, script = fs.realpathSync
     const q = (s) => `"${norm(s).replace(/"/g, '\\"')}"`;
     return `${q(execPath)} ${q(script)}`;
 }
-export const isOwnmemHook = (cmd) => /ownmem/i.test(cmd) && /\shook\s+(session-start|stop)\b/.test(cmd);
+export const isOwnmemHook = (cmd) => /ownmem/i.test(cmd) && /\shook\s+(session-start|pre-write|post-write|stop)\b/.test(cmd);
 export function hookCommands(cli, tool, agent) {
     return {
         sessionStart: `${cli} hook session-start --tool ${tool} --agent ${agent}`,
+        pre: `${cli} hook pre-write --tool ${tool} --agent ${agent}`,
+        post: `${cli} hook post-write --tool ${tool} --agent ${agent}`,
         stop: `${cli} hook stop --tool ${tool} --agent ${agent}`,
     };
 }
@@ -79,8 +83,11 @@ function ownmemEntries(cmds, tool) {
     });
     // Codex spills additionalContext over ~2,500 tokens to a file by default; the bundle is capped in bytes
     // (DEFAULT_MAX_BYTES), which can exceed that in non-Latin scripts, so raise the threshold for this hook.
+    const matcher = tool === "claude" ? "^(Write|Edit|MultiEdit)$" : "^(apply_patch|Edit|Write)$";
     return [
         ["SessionStart", entry(cmds.sessionStart, 45, tool === "codex" ? { additionalContextLimit: 4000 } : {})],
+        ["PreToolUse", { ...entry(cmds.pre, 35), matcher }],
+        ["PostToolUse", { ...entry(cmds.post, 35), matcher }],
         ["Stop", entry(cmds.stop, 60)],
     ];
 }
@@ -140,10 +147,10 @@ export function instructionsBlock(root, agent) {
 
 - A SessionStart hook syncs the user's end-to-end encrypted ownmem vault to \`${mem}\` and loads the resident layer (owner rules, shared resident, your resident, a file index). If no "ownmem memory" block is in context, run \`ownmem sync --quiet; ownmem context --agent ${agent}\`.
 - Read other files under \`${mem}\` on demand (grep / rg first), never all at once.
-- Write durable memories — decisions, corrections, conventions, lessons, project state that will matter again, each with a date and source — ONLY under \`${own}/\`. Keep \`resident.md\` there short (about 30 lines max); put topics in \`<topic>.md\` files linked from \`memory.md\`. Extend an existing file before creating a new one.
+- Write durable memories — decisions, corrections, conventions, lessons, project state that will matter again, each with a date and source — ONLY under \`${own}/\`. Keep \`resident.md\` there short (about 30 lines max); put topics in \`<topic>.md\` files linked from \`memory.md\`. Start topic files with YAML front matter containing a description. Split at 300 lines or 32 KiB. Extend an existing file before creating a new one.
 - Never edit \`${path.join(mem, "shared")}\` (owner rules in \`shared/queen/\`, the distilled shared layer) or another agent's folder. The user merges agent notes into shared/ with Distill in the ownmem app.
 - Never write secrets (passwords, API keys, tokens, private keys) or one-off task details into memory.
-- The Stop hook uploads changes (encrypted on this machine). On a conflict both versions are kept as \`*.conflict-*.md\`; mention it to the user.
+- PreToolUse refreshes memory targets. PostToolUse syncs edits. Stop checks layout and uploads remaining changes (encrypted on this machine). On a conflict both versions are kept as \`*.conflict-*.md\`; mention it to the user.
 ${END}`;
 }
 export function upsertBlock(text, block) {
@@ -521,7 +528,7 @@ export function toolStatus(tool, home) {
         }
         catch { /* no config.toml */ }
     }
-    for (const event of ["SessionStart", "Stop"]) {
+    for (const event of events) {
         (file.hooks?.[event] ?? []).forEach((group, g) => {
             (group.hooks ?? []).forEach((h, i) => {
                 if (!isOwnmemHook(h?.command ?? ""))
@@ -537,7 +544,7 @@ export function toolStatus(tool, home) {
             });
         });
     }
-    st.configured = ["SessionStart", "Stop"].every((e) => st.hooks.some((h) => h.event === e));
+    st.configured = events.every((e) => st.hooks.some((h) => h.event === e));
     if (tool === "codex" && st.hooks.length)
         st.trusted = st.hooks.every((h) => h.trust === "trusted");
     if (tool === "codex" && cfg.hooksDisabled)
@@ -557,7 +564,7 @@ export function nextSteps(st) {
     return [
         "Codex skips new hooks until you trust them, so your memory is NOT loaded yet:",
         "  1. Start Codex:  codex",
-        "  2. Type /hooks, review the two ownmem hooks (SessionStart and Stop) and trust them.",
+        "  2. Type /hooks, review the four ownmem hooks (SessionStart, PreToolUse, PostToolUse and Stop) and trust them.",
         "  3. Start a new Codex session (/new or restart codex); it begins with an \"ownmem memory\" block.",
         "  Check with: ownmem status   (Codex desktop app: Settings → Hooks.)",
     ];
