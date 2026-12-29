@@ -11,7 +11,7 @@ import { VERSION, COMMANDS, commandHelp, mainHelp } from "./help.js";
 import { scanDisk } from "./localfs.js";
 import { encodeQR } from "qr";
 import { spawn } from "node:child_process";
-import { runSync, formatResult, type SyncMode } from "./sync.js";
+import { pendingSync, runSync, formatResult, type SyncMode } from "./sync.js";
 import { renderContext, DEFAULT_MAX_BYTES } from "./context.js";
 import { installTool, uninstallTool, isTool, seedAgentFolder, toolStatus, nextSteps, TOOLS, type Tool, type ToolStatus } from "./install.js";
 import { deleteSecrets, loadSecrets, storeKind } from "./secrets.js";
@@ -35,6 +35,10 @@ async function main(argv: string[]): Promise<number> {
     console.log(commandHelp(cmd));
     return 0;
   }
+  if (cmd === "history") {
+    console.log(JSON.stringify(await (await import("./history.js")).history(rest), null, 2));
+    return 0;
+  }
   const { values, positionals } = parseArgsOrExplain(cmd, {
     args: rest,
     allowPositionals: true,
@@ -47,6 +51,7 @@ async function main(argv: string[]): Promise<number> {
       "no-browser": { type: "boolean" },
       quiet: { type: "boolean", short: "q" },
       check: { type: "boolean" },
+      verify: { type: "boolean" },
       json: { type: "boolean" },
       agent: { type: "string" },
       "agent-id": { type: "string" },
@@ -57,6 +62,7 @@ async function main(argv: string[]): Promise<number> {
     },
   });
 
+  if (values.verify && cmd !== "sync") throw new UserError("--verify requires ownmem sync");
   switch (cmd) {
     case "--version":
     case "-v":
@@ -143,9 +149,10 @@ async function main(argv: string[]): Promise<number> {
       const unlocked = Boolean(await loadSecrets(s.server, s.email).catch(() => null));
       const folder = path.join(s.root, "memories");
       const memoryFiles = scanDisk(s.root).files.size;
+      const pending = unlocked ? await pendingSync() : null;
       const out = {
         ...versionJson, loggedIn: true, account: s.email, server: s.server, unlocked, keyStore: storeKind(),
-        passphrase: hasPassphrase(s), folder, memoryFiles, vaultVersion: s.baseVersion,
+        passphrase: hasPassphrase(s), folder, memoryFiles, pendingSync: pending, vaultVersion: s.baseVersion,
         lastSync: s.lastSyncAt ? new Date(s.lastSyncAt).toISOString() : null,
         device: s.device, agents: s.agents, config: configDir(),
         sizeBytes: s.sizeBytes ?? null, quotaBytes: s.quotaBytes ?? null, tools,
@@ -166,6 +173,7 @@ async function main(argv: string[]): Promise<number> {
       const issues = checks.filter(([ok]) => !ok).length + tools.filter(toolNeedsAttention).length;
       console.log([
         `ownmem ${VERSION}`,
+        `Local changes: ${pending === null ? "unknown" : pending ? "pending or skipped" : "none since last sync"}`,
         ...checks.map(([ok, l]) => `${ok ? OK : WARN} ${l}`),
         "",
         ...toolLines,
@@ -178,13 +186,13 @@ async function main(argv: string[]): Promise<number> {
     case "sync":
     case "pull":
     case "push": {
-      const r = await runSync(cmd as SyncMode, { allowMassDelete: Boolean(values["allow-mass-delete"]) }).catch((e) => {
+      const r = await runSync(cmd as SyncMode, { verify: values.verify, allowMassDelete: Boolean(values["allow-mass-delete"]) }).catch((e) => {
         if (!isNetworkError(e)) throw e;
         const s = loadState();
         const host = s ? new URL(s.server).host : "ownmem.ai";
         throw new UserError([
-          `couldn't reach ${host}, so nothing was ${cmd === "pull" ? "downloaded" : "synced"}.`,
-          "Your local files are safe: nothing was changed or lost, and your edits will upload on the next successful sync.",
+          `couldn't reach ${host}, so the ${cmd} result is unconfirmed.`,
+          "Keep your local files and run ownmem sync --verify when the connection returns.",
           `Retry later (ownmem ${cmd}). If you're behind a proxy or VPN, check that Node can reach ${host}`,
           "(Node's fetch ignores HTTPS_PROXY unless NODE_USE_ENV_PROXY=1 is set, Node ≥ 22.21 / 24.5).",
           `Details: ${(e as Error).message}`,
@@ -210,6 +218,8 @@ async function main(argv: string[]): Promise<number> {
       const s = requireState();
       const agent = values["agent-id"] ?? s.agents[tool]?.folder ?? deviceFolder(`${tool}-${s.host}`, toHex(randomBytes(4)));
       if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(agent)) throw new UserError("--agent-id must be lowercase letters, digits and dashes.");
+      if (Object.entries(s.agents).some(([other, a]) => other !== tool && a.folder === agent))
+        throw new UserError("Another agent owns this folder. Choose a separate --agent-id.");
       const dir = seedAgentFolder(s.root, agent, tool, s.host);
       s.agents[tool] = { tool, folder: agent, installedAt: s.agents[tool]?.installedAt ?? Date.now() };
       saveState(s);
@@ -323,7 +333,7 @@ function maxBytes(v: string | undefined): number {
 /** Only a targeted, unsafe or stale write may block. Other work stays available offline. */
 async function hook(kind: string | undefined, values: Record<string, unknown>): Promise<number> {
   const agent = typeof values.agent === "string" ? values.agent : undefined;
-  const timeoutMs = Number(values.timeout ?? 25) * 1000;
+  const timeoutMs = Number(values.timeout ?? (kind === "stop" ? 52 : kind === "post-write" ? 45 : 25)) * 1000;
   const pre = kind === "pre-write", post = kind === "post-write";
   let input: HookInput = {};
   const state = loadState();
@@ -335,6 +345,8 @@ async function hook(kind: string | undefined, values: Record<string, unknown>): 
   const deny = (message: string) => { console.error("ownmem: " + message); return 2; };
   if (pre || post) {
     if (!paths.length || !agent) return 0;
+    const registered = state.agents?.[String(values.tool)]?.folder;
+    if (registered && registered !== agent) return pre ? deny("Stale hook. Reinstall for this agent.") : 1;
     if (pre) {
       const problem = unsafeWrite(state.root, agent, paths) || writeSize(input, state.root, paths);
       if (problem) return deny(problem);
@@ -342,12 +354,18 @@ async function hook(kind: string | undefined, values: Record<string, unknown>): 
   } else if (kind !== "session-start" && kind !== "stop") return 0;
   let syncError: string | undefined;
   let stale = false;
+  let unconfirmed = false;
+  const owner = JSON.stringify([agent, values.tool, input.session_id, input.tool_use_id]);
   try {
     await Promise.race([
-      runSync(pre ? "pull" : "sync", { postHook: post }),
+      runSync(pre ? "pull" : "sync", {
+        postHook: post,
+        event: pre || post ? { phase: pre ? "pre" : "post", owner, paths } : undefined,
+      }),
       new Promise((_, rej) => setTimeout(() => rej(new Error(`timed out after ${timeoutMs / 1000} s`)), timeoutMs).unref()),
     ]).then((r) => {
       const res = r as Awaited<ReturnType<typeof runSync>>;
+      unconfirmed = res.dirty || res.kept.length > 0 || res.skipped.length > 0;
       stale = pre && paths.some(p => res.disk.written.includes(p) || res.disk.deleted.includes(p) || res.conflicts.some(c => c.path === p));
       for (const warning of res.skipped.slice(0, 5)) console.error("ownmem: skipped " + warning);
       if (res.massDeleteBlocked) console.error("ownmem: mass deletion held for review");
@@ -366,7 +384,13 @@ async function hook(kind: string | undefined, values: Record<string, unknown>): 
       if (!input.stop_hook_active && values.tool === "claude") console.log(JSON.stringify({ decision: "block", reason }));
     }
   }
-  if (kind !== "session-start") return 0;
+  if (kind !== "session-start") {
+    if (!pre && (syncError || unconfirmed)) {
+      console.error("ownmem: sync not confirmed. Keep the mirror and run ownmem sync --verify.");
+      return 1;
+    }
+    return 0;
+  }
   try {
     const s = loadState();
     if (!s) return 0;

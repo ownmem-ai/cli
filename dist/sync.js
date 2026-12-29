@@ -7,12 +7,14 @@
  *   upload = encryptBlob(DEK, packSnapshot(merged)) with X-Base-Version; 409 → re-pull, merge, retry
  * The base (last synced snapshot) is kept on disk as the encrypted blob it came from.
  */
+import { reservations } from "./leases.js";
+import { setTimeout as wait } from "node:timers/promises";
 import { decryptBlob, encryptBlob } from "./core/crypto.js";
 import { packSnapshot, unpackSnapshot } from "./core/pack.js";
 import { merge3, snapshotHashes, conflictPath } from "./core/merge3.js";
 import { migrateLayout } from "./core/layout.js";
 import { isMemoryPath } from "./core/vfs.js";
-import { ConflictError, QuotaError } from "./api.js";
+import { ConflictError, QuotaError, HttpError } from "./api.js";
 import { planLocal, scanDisk, writeSnapshot, MASS_DELETE_MAX } from "./localfs.js";
 import { loadBase, saveBase, saveState, withLock, UserError, requireState } from "./state.js";
 import { openSession, withAuth, persistCookies, uploadWithProof } from "./session.js";
@@ -24,21 +26,60 @@ const sameHashes = (a, b) => {
 async function decryptSnapshot(u, blob) {
     return unpackSnapshot(await decryptBlob(u.dek, blob));
 }
+/** The local mirror doubles as the durable outbox. Recompute on restart, even after a killed hook. */
+function pending(root, base) {
+    const scan = scanDisk(root);
+    const plan = planLocal(base, scan);
+    return Boolean(plan.kept.length || scan.skipped.length || scan.unreadableDirs?.length ||
+        !sameHashes(snapshotHashes(plan.snapshot), snapshotHashes(base)));
+}
+export async function pendingSync() {
+    try {
+        return await withLock(async () => {
+            const state = requireState(), blob = loadBase();
+            if (reservations(state.root, undefined, Date.now()).any())
+                return true;
+            if (state.noBase || (!blob && state.baseVersion))
+                return true;
+            const base = blob && state.baseVersion ? await decryptSnapshot(await openSession(state), blob) : EMPTY;
+            return pending(state.root, base);
+        }, { waitMs: 200 });
+    }
+    catch {
+        return null;
+    } // locked, offline key store or sync in progress
+}
+// Retry only idempotent reads. A failed PUT may have succeeded on the server.
+async function readCloud(u, read) {
+    try {
+        return await withAuth(u, read);
+    }
+    catch (e) {
+        if (!(e instanceof HttpError) || ![0, 502, 503, 504].includes(e.status))
+            throw e;
+        await wait(200 + Math.floor(Math.random() * 400));
+        return withAuth(u, read);
+    }
+}
 export async function runSync(mode, opts = {}) {
     const now = opts.now ?? Date.now;
     return withLock(async () => {
         const state = requireState();
         const u = await openSession(state);
         try {
-            return await syncLocked(u, mode, now, Boolean(opts.allowMassDelete), opts.postHook);
+            return await syncLocked(u, mode, now, opts);
         }
         finally {
             await persistCookies(u).catch(() => { });
         }
     });
 }
-async function syncLocked(u, mode, now, allowMassDelete = false, postHook = false) {
+async function syncLocked(u, mode, now, opts) {
+    const { allowMassDelete, postHook, event, verify } = opts;
     const st = u.state;
+    const leases = reservations(st.root, event, now());
+    if (verify && leases.any())
+        throw new UserError("A memory write is still in progress. Retry after it finishes.");
     const baseBlob = loadBase();
     let base = baseBlob && st.baseVersion > 0 ? await decryptSnapshot(u, baseBlob) : EMPTY;
     // No base on disk although we synced before (cache wiped): merge without a base → differences kept both ways.
@@ -53,25 +94,30 @@ async function syncLocked(u, mode, now, allowMassDelete = false, postHook = fals
         totals: { memoryFiles: 0, chatRecords: 0 }, fromCloudMemories: 0, fromCloudChats: 0, deletedFromCloud: 0,
         kept: plan.kept, massDeleteBlocked: plan.massDeleteBlocked,
     };
+    let dirty = !sameHashes(snapshotHashes(working), snapshotHashes(base)) || noBase;
     // Coalesce a burst under the cross-process lock. Stop and manual sync always flush.
     const elapsed = now() - (st.lastPostPushAt ?? 0);
     if (postHook && st.lastPostPushAt && elapsed >= 0 && elapsed < 2000) {
-        res.dirty = true;
+        res.dirty = dirty;
         return res;
     }
-    let dirty = !sameHashes(snapshotHashes(working), snapshotHashes(base)) || noBase;
     const conflictName = (p) => conflictPath(p, st.device, now());
     let pendingBase;
-    let cloudVersion = await withAuth(u, () => u.client.getVersion());
-    for (let attempt = 0; attempt < 3; attempt++) {
+    let cloudVersion = await readCloud(u, () => u.client.getVersion());
+    const initialHashes = noBase ? {} : snapshotHashes(base);
+    const attempts = 5;
+    for (let attempt = 0; attempt < attempts; attempt++) {
         if (cloudVersion > st.baseVersion || (noBase && cloudVersion > 0)) {
-            const blob = await withAuth(u, () => u.client.download(cloudVersion));
+            const blob = await readCloud(u, () => u.client.download(cloudVersion));
             const remote = migrateLayout(await decryptSnapshot(u, blob)).snapshot;
-            const synced = noBase ? {} : snapshotHashes(base);
-            const r = merge3(working, remote, synced, st.device, now());
-            res.fromCloud.push(...r.remoteWins);
-            res.conflicts.push(...r.conflicts);
-            res.chatMerges.push(...r.chatMerges);
+            // Rebase original disk edits, never tentative conflict copies from a failed PUT.
+            const r = merge3(plan.snapshot, remote, initialHashes, st.device, now());
+            if (leases.any() && [...r.remoteWins, ...r.conflicts.map(c => c.path)].some(leases.held))
+                throw new UserError("A remote change affects a memory being written locally. Retry after PostToolUse.");
+            res.fromCloud = r.remoteWins;
+            res.conflicts = r.conflicts;
+            res.chatMerges = r.chatMerges;
+            st.sizeBytes = blob.byteLength;
             working = r.merged;
             base = remote;
             pendingBase = blob;
@@ -110,8 +156,10 @@ async function syncLocked(u, mode, now, allowMassDelete = false, postHook = fals
             break;
         }
         catch (e) {
-            if (e instanceof ConflictError && attempt < 2) {
-                cloudVersion = await withAuth(u, () => u.client.getVersion());
+            if (e instanceof ConflictError && attempt + 1 < attempts) {
+                const delay = 100 * 2 ** attempt;
+                await wait(delay + Math.floor(Math.random() * delay));
+                cloudVersion = e.cloudVersion > st.baseVersion ? e.cloudVersion : await readCloud(u, () => u.client.getVersion());
                 continue;
             }
             if (e instanceof QuotaError)
@@ -128,6 +176,14 @@ async function syncLocked(u, mode, now, allowMassDelete = false, postHook = fals
         saveBase(pendingBase);
     st.lastSyncAt = now();
     saveState(st);
+    if (event?.phase === "pre" && !event.paths.some(p => res.disk.written.includes(p) ||
+        res.disk.deleted.includes(p) || res.conflicts.some(c => c.path === p)))
+        leases.reserve(now());
+    if (verify) {
+        const head = await readCloud(u, () => u.client.getVersion());
+        if (head !== st.baseVersion || pending(st.root, base) || res.dirty)
+            throw new UserError("Sync not confirmed. Keep the local mirror and retry ownmem sync --verify.");
+    }
     res.sizeBytes = st.sizeBytes;
     res.quotaBytes = st.quotaBytes;
     res.uploaded.sort();

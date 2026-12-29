@@ -4,7 +4,7 @@ import { MAX_FILE_BYTES, ROOT, DEVICES_ROOT } from "./core/vfs.js";
 import { type Scan, diskPath } from "./localfs.js";
 
 export const events = ["SessionStart", "PreToolUse", "PostToolUse", "Stop"];
-export type HookInput = { cwd?: string; tool_input?: {file_path?: string; path?: string; input?: string; command?: string; patch?: string; content?: string; old_string?: string; new_string?: string; replace_all?: boolean} | string; stop_hook_active?: boolean };
+export type HookInput = { session_id?: string; tool_use_id?: string; cwd?: string; tool_input?: {file_path?: string; path?: string; input?: string; command?: string; patch?: string; content?: string; old_string?: string; new_string?: string; replace_all?: boolean} | string; stop_hook_active?: boolean };
 
 export function targets(input: HookInput, root: string) {
   const t = input.tool_input;

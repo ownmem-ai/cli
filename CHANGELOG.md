@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.7
+
+- Added scoped write hooks for Claude Code and Codex, recent file context and layout checks. Re-run the installer for each tool to activate the new hooks.
+- Added short local reservations to reduce overlapping same-file edits. Version retries rebase original changes, and different devices can reuse identical conflict siblings.
+- Added `ownmem sync --verify` for temporary environments and `pendingSync` in JSON status. Failed or deferred post-write and Stop syncs now report a nonzero exit. Pull refreshes the cached encrypted size.
+- Retained the 0.1.6 Windows update fixes and opt-in local history commands. No automatic snapshots or storage changes.
+
 ## 0.1.5
 
 ### Fixed

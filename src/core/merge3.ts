@@ -86,10 +86,13 @@ export function merge3(local: Snapshot, remote: Snapshot, synced: Record<string,
       }
       put(p, r);
       // A retry after an interrupted sync can already have published this exact copy.
-      const prefix = conflictPath(p, device, now).replace(/-\d{8}-\d{4}(?:\.[^./]+)?$/, "-");
-      const existing = Object.keys(remote.files).find(k => k.startsWith(prefix) &&
-        /^(?:\d+-)?\d{8}-\d{4}\.[^./]+$/.test(k.slice(prefix.length)) &&
-        k.endsWith(p.slice(p.lastIndexOf("."))) && remote.files[k].content === l.entry.content &&
+      // Different devices can replay the same edit. Match only siblings of this exact path.
+      const dot = p.lastIndexOf(".");
+      const ext = dot > p.lastIndexOf("/") ? p.slice(dot) : "";
+      const prefix = p.slice(0, p.length - ext.length) + ".conflict-";
+      const existing = Object.keys(remote.files).find(k => k.startsWith(prefix) && k.endsWith(ext) &&
+        /^[a-z0-9_-]+-\d{8}-\d{4}$/i.test(k.slice(prefix.length, k.length - ext.length)) &&
+        remote.files[k].content === l.entry.content &&
         !local.tombstones[k] && (!local.files[k] || local.files[k].content === l.entry.content));
       if (existing) {
         res.remoteWins.push(p);

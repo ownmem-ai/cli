@@ -225,7 +225,7 @@ export function noPermissionInstructions(prefix) {
 /** npm that belongs to the running Node (nvm keeps one per version), else whatever is on PATH. */
 function npmCommand(platform = process.platform) {
     if (platform === "win32")
-        return { cmd: "npm.cmd", shell: true };
+        return { cmd: process.execPath, shell: false };
     const sibling = path.join(path.dirname(process.execPath), "npm");
     return { cmd: fs.existsSync(sibling) ? sibling : "npm", shell: false };
 }
@@ -273,6 +273,15 @@ export async function runUpdate(opts = {}) {
         log("This copy was installed from a GitHub tarball; switching to the npm package (same code, signed releases on npm).");
     const npm = npmCommand();
     const args = ["install", "--global", `${PACKAGE}@${target}`, "--prefix", info.prefix];
+    // Run the npm JS entry directly so spaces and shell characters in the prefix remain literal.
+    if (process.platform === "win32") {
+        const entry = path.join(path.dirname(process.execPath), "node_modules/npm/bin/npm-cli.js");
+        if (!fs.existsSync(entry) && !opts.run) {
+            log("Cannot locate npm beside Node. Run manually: " + UPDATE_CMD);
+            return 1;
+        }
+        args.unshift(entry);
+    }
     log(`Updating ownmem ${VERSION} → ${target}: npm ${args.join(" ")}`);
     const code = opts.run
         ? opts.run(npm.cmd, args, npm.shell)

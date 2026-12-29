@@ -87,7 +87,7 @@ function ownmemEntries(cmds, tool) {
     return [
         ["SessionStart", entry(cmds.sessionStart, 45, tool === "codex" ? { additionalContextLimit: 4000 } : {})],
         ["PreToolUse", { ...entry(cmds.pre, 35), matcher }],
-        ["PostToolUse", { ...entry(cmds.post, 35), matcher }],
+        ["PostToolUse", { ...entry(cmds.post, 55), matcher }],
         ["Stop", entry(cmds.stop, 60)],
     ];
 }
@@ -140,15 +140,15 @@ export function addOwnmemHooksText(text, cmds, tool) {
     return JSON.stringify(want, null, st.unit || (st.multiline ? "  " : "")).split("\n").join(st.eol) + (/\r?\n$/.test(stripped) ? st.eol : "");
 }
 export function instructionsBlock(root, agent) {
-    const mem = path.join(root, "memories");
-    const own = path.join(mem, "devices", agent);
+    const mem = path.join(root, "memories").split(path.sep).join("/");
+    const own = path.posix.join(mem, "devices", agent);
     return `${BEGIN}
 ## ownmem memory (nest mode)
 
 - A SessionStart hook syncs the user's end-to-end encrypted ownmem vault to \`${mem}\` and loads the resident layer (owner rules, shared resident, your resident, a file index). If no "ownmem memory" block is in context, run \`ownmem sync --quiet; ownmem context --agent ${agent}\`.
 - Read other files under \`${mem}\` on demand (grep / rg first), never all at once.
 - Write durable memories — decisions, corrections, conventions, lessons, project state that will matter again, each with a date and source — ONLY under \`${own}/\`. Keep \`resident.md\` there short (about 30 lines max); put topics in \`<topic>.md\` files linked from \`memory.md\`. Start topic files with YAML front matter containing a description. Split at 300 lines or 32 KiB. Extend an existing file before creating a new one.
-- Never edit \`${path.join(mem, "shared")}\` (owner rules in \`shared/queen/\`, the distilled shared layer) or another agent's folder. The user merges agent notes into shared/ with Distill in the ownmem app.
+- Never edit \`${path.posix.join(mem, "shared")}\` (owner rules in \`shared/queen/\`, the distilled shared layer) or another agent's folder. The user merges agent notes into shared/ with Distill in the ownmem app.
 - Never write secrets (passwords, API keys, tokens, private keys) or one-off task details into memory.
 - PreToolUse refreshes memory targets. PostToolUse syncs edits. Stop checks layout and uploads remaining changes (encrypted on this machine). On a conflict both versions are kept as \`*.conflict-*.md\`; mention it to the user.
 ${END}`;

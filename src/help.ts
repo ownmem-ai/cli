@@ -8,6 +8,12 @@ export const INSTALL_CMD = "npm install -g @ownmem/cli";
 type CommandHelp = { usage: string[]; summary: string; options?: [string, string][]; examples?: string[]; notes?: string[] };
 
 export const COMMANDS: Record<string, CommandHelp> = {
+  history: {
+    usage: ["ownmem history save", "ownmem history list", "ownmem history restore NAME NEW_DIRECTORY", "ownmem history import FILE NEW_DIRECTORY"],
+    summary: "Save encrypted local memory snapshots. Restore Markdown into a NEW folder only. No chats, credentials or automatic uploads.",
+    examples: ["ownmem history save", "ownmem history list"],
+    notes: ["Keep the vault unlock method separately. Old snapshots retain deleted notes until removed."],
+  },
   login: {
     usage: ["ownmem login [--dir PATH] [--server URL] [--no-browser]", "ownmem login --passphrase [--email E] [--passphrase-stdin]"],
     summary:
@@ -57,14 +63,15 @@ export const COMMANDS: Record<string, CommandHelp> = {
     examples: ["ownmem status", "ownmem status --json"],
   },
   sync: {
-    usage: ["ownmem sync [--quiet] [--json] [--allow-mass-delete]"],
+    usage: ["ownmem sync [--verify] [--quiet] [--json] [--allow-mass-delete]"],
     summary: "Pull, merge (per-file 3-way merge, like the web app) and push. Conflicts keep both versions.",
     options: [
+      ["--verify", "require a matching cloud version and no pending, skipped or in-flight writes before exiting successfully"],
       ["--quiet, -q", "print only conflicts (on stderr)"],
       ["--json", "print the full result as JSON"],
       ["--allow-mass-delete", "apply more local deletions than one sync applies on its own (over 20 files or 20%)"],
     ],
-    examples: ["ownmem sync", "ownmem sync --quiet"],
+    examples: ["ownmem sync --verify", "ownmem sync", "ownmem sync --quiet"],
   },
   pull: {
     usage: ["ownmem pull [--quiet] [--json]"],
@@ -137,7 +144,7 @@ export const COMMANDS: Record<string, CommandHelp> = {
     options: [
       ["--agent ID", "agent folder under devices/"],
       ["--tool T", "which tool runs the hook"],
-      ["--timeout SECONDS", "give up on the network sync after this long (default 25)"],
+      ["--timeout SECONDS", "give up on the network sync after this long (25 s start/pre, 45 s post, 52 s stop)"],
       ["--max-bytes N", `cap for the whole JSON line session-start prints (default ${DEFAULT_MAX_BYTES})`],
     ],
     examples: ["ownmem hook session-start --agent claude-macbook-a7k2"],
@@ -167,6 +174,7 @@ Usage: ownmem <command> [options]
 
 Account
 ${line("login", "approve this computer in your browser (or --passphrase) and download your vault")}
+${line("history", "save, list or recover encrypted notes into a fresh folder")}
 ${line("status", "logged in? unlocked? folder, last sync, hooks per tool (and Codex trust)")}
 ${line("lock", "remove the vault key from this machine (files stay)")}
 ${line("unlock", "put the key back (passphrase accounts; others: ownmem login)")}

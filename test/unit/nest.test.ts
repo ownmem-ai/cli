@@ -183,3 +183,86 @@ it("converges after three offline mirrors edit a shared path and distinct paths"
   }
   expect(version).toBe(latest);
 });
+
+it("deduplicates replayed conflicts across devices, never across different paths",()=>{
+  const base=snapshotHashes(snap("initial"));
+  const first=merge3(snap("B"),snap("A"),base,"cli-dev1-ab12",1000);
+  const sibling=first.conflicts[0].copyPath;
+  const replay=merge3(snap("B"),first.merged,base,"cli-dev2-3456",70000);
+  expect(replay.conflicts[0].copyPath).toBe(sibling);
+  expect(replay.localWins).toEqual([]);
+  expect(Object.keys(replay.merged.files)).toHaveLength(2);
+  const unrelated=snap("A");
+  unrelated.files[sibling.replace("topic.","different.")]=first.merged.files[sibling];
+  unrelated.files[sibling.replace(".md",".txt")]=first.merged.files[sibling];
+  const result=merge3(snap("B"),unrelated,base,"mac",2000);
+  expect(result.localWins).toHaveLength(1);
+  expect(Object.keys(result.merged.files)).toHaveLength(4);
+});
+
+it("retains a local edit if its earlier conflict sibling was edited or deleted locally",()=>{
+  const base=snapshotHashes(snap("before"));
+  const first=merge3(snap("B"),snap("A"),base,"win",123);
+  const sibling=first.conflicts[0].copyPath;
+  for(const mode of ["changed","deleted"]){
+    const local=snap("B");
+    if(mode==="changed")local.files[sibling]={content:"changed",mtime:20};
+    else local.tombstones[sibling]=30;
+    const r=merge3(local,first.merged,{...base,[sibling]:snapshotHashes(first.merged)[sibling]},"mac",234);
+    expect(Object.values(r.merged.files).map(f=>f.content)).toContain("B");
+  }
+});
+
+it("prevents overlapping writes on the same mirror without blocking distinct paths",async()=>{
+  const {reservations}=await import("../../src/leases");
+  const root=path.join(tmp,"reserve");
+  process.env.OWNMEM_CONFIG_DIR=path.join(root,"cfg");
+  const pre={phase:"pre" as const,owner:"one",paths:[p]};
+  reservations(root,pre,10).reserve(11);
+  expect(()=>reservations(root,{...pre,owner:"two"},12)).toThrow(/in progress/);
+  expect(()=>reservations(root,{...pre,paths:[p.toUpperCase()]},12)).toThrow();
+  expect(()=>reservations(root,{...pre,paths:[prefix+"new.md"]},12)).not.toThrow();
+  expect(reservations(root,{...pre,phase:"post",owner:"other"},13).held(p)).toBe(true);
+  expect(reservations(root,{...pre,phase:"post"},14).held(p)).toBe(false);
+  reservations(root,pre,20).reserve(21);
+  expect(reservations(root,undefined,90022).any()).toBe(false);
+});
+
+it("replays original edits after a competing upload and verifies local and cloud state",async()=>{
+  const {pendingSync}=await import("../../src/sync");
+  const key=await dekKey(generateDek()), root=path.join(tmp,"rebase");
+  process.env.OWNMEM_CONFIG_DIR=path.join(root,"cfg");
+  fs.mkdirSync(path.dirname(diskPath(root,p)),{recursive:true});
+  const file=diskPath(root,p);
+  fs.writeFileSync(file,"B");
+  saveState({root,device:"mac",baseVersion:0,agents:{}} as State);
+  let version=1, uploads=0;
+  let blob=await encryptBlob(key,packSnapshot(snap("A")));
+  const client={getVersion:async()=>version,download:async()=>blob,
+    upload:async()=>{
+      uploads++;
+      const other=merge3(snap("B"),snap("A"),{},"linux",123).merged;
+      blob=await encryptBlob(key,packSnapshot(other));
+      throw new ConflictError(++version);
+    }};
+  mock.open.mockImplementation(async(state:State)=>({state,client,dek:key}));
+  expect(await pendingSync()).toBe(true);
+  const result=await runSync("sync",{verify:true});
+  expect(uploads).toBe(1);
+  expect(result.conflicts).toHaveLength(1);
+  expect(result.conflicts[0].copyPath).toContain("linux");
+  expect(result.sizeBytes).toBe(blob.length);
+  expect(scanDisk(root).files.size).toBe(2);
+  expect(await pendingSync()).toBe(false);
+  fs.writeFileSync(file,"x".repeat(524289));
+  expect(await pendingSync()).toBe(true);
+  await expect(runSync("sync",{verify:true})).rejects.toThrow("not confirmed");
+  fs.writeFileSync(file,"A");
+  const pre={phase:"pre" as const,owner:"session",paths:[p]};
+  await runSync("pull",{event:pre});
+  await expect(runSync("sync",{verify:true})).rejects.toThrow("still in progress");
+  await runSync("sync",{event:{...pre,phase:"post"}});
+  let reads=0;
+  client.getVersion=async()=>version+reads++;
+  await expect(runSync("sync",{verify:true})).rejects.toThrow("not confirmed");
+});
